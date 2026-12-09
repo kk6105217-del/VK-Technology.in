@@ -15,22 +15,33 @@ import {
   ArrowRight,
   Clock,
   Ruler,
-  ShieldCheck
+  ShieldCheck,
+  User,
+  Phone,
+  Mail,
+  MapPin
 } from 'lucide-react';
 import { StlViewer3D } from '../components/StlViewer3D';
 import { api } from '../services/api';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
+import { CustomPrintingOrderRecord } from '../types';
 
 const DEFAULT_INFILLS = [10, 15, 20, 25, 30, 50, 75, 100];
 const DEFAULT_LAYER_HEIGHTS = [0.12, 0.16, 0.20, 0.28];
 const DEFAULT_QUALITIES = ['Draft', 'Standard', 'High Quality'];
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
+function newIdempotencyKey() {
+  return `cpord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export const Custom3dPrintingPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const editOrderId = searchParams.get('edit');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { user } = useAuth();
 
   const {
     customItems,
@@ -79,14 +90,38 @@ export const Custom3dPrintingPage: React.FC = () => {
     minimumOrderCharge: number;
   } | null>(null);
 
+  // Direct Confirm Order Customer Form + State
+  const [customerName, setCustomerName] = useState<string>(user?.full_name || '');
+  const [customerPhone, setCustomerPhone] = useState<string>(user?.phone || '');
+  const [customerEmail, setCustomerEmail] = useState<string>(user?.email || '');
+  const [cityPin, setCityPin] = useState<string>('');
+  const [orderNotes, setOrderNotes] = useState<string>('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => newIdempotencyKey());
+  const [confirmingOrder, setConfirmingOrder] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState<CustomPrintingOrderRecord | null>(null);
+  const [confirmedWaInfo, setConfirmedWaInfo] = useState<{
+    status: 'PENDING' | 'SENT' | 'FAILED';
+    error?: string | null;
+    directWhatsAppUrl?: string;
+  } | null>(null);
+
   // UI & upload states
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadSuccessMsg, setUploadSuccessMsg] = useState('');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [quoting, setQuoting] = useState(false);
   const [addingToCart, setAddingToCart] = useState(false);
   const [addedFeedback, setAddedFeedback] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (user) {
+      setCustomerName((prev) => prev || user.full_name || '');
+      setCustomerPhone((prev) => prev || user.phone || '');
+      setCustomerEmail((prev) => prev || user.email || '');
+    }
+  }, [user]);
 
   // Fetch service config on mount
   useEffect(() => {
@@ -169,7 +204,10 @@ export const Custom3dPrintingPage: React.FC = () => {
   const handleFileUpload = useCallback(
     async (selectedFile: File) => {
       setErrorMsg('');
+      setUploadSuccessMsg('');
       setAddedFeedback(false);
+      setConfirmedOrder(null);
+      setIdempotencyKey(newIdempotencyKey());
 
       if (!selectedFile.name.toLowerCase().endsWith('.stl')) {
         setErrorMsg('Invalid file format. Only .stl 3D model files are supported for Version 1.');
@@ -216,6 +254,7 @@ export const Custom3dPrintingPage: React.FC = () => {
         setSliceEstimate(res.sliceEstimate);
         setQuotation(res.quotation);
         setRatePerGram(res.quotation.ratePerGram);
+        setUploadSuccessMsg(`STL uploaded & sliced successfully: ${res.originalFileName} (${(res.fileSize / 1024).toFixed(1)} KB)`);
       } catch (err: any) {
         setErrorMsg(err?.message || 'Failed to process STL file. Ensure it is a valid Binary or ASCII STL.');
         setLocalBuffer(null);
@@ -239,6 +278,7 @@ export const Custom3dPrintingPage: React.FC = () => {
 
   const handleDeleteModel = async () => {
     setErrorMsg('');
+    setUploadSuccessMsg('');
     if (fileId && !editOrderId) {
       try {
         await api.custom3dPrinting.deleteFile(fileId);
@@ -252,8 +292,56 @@ export const Custom3dPrintingPage: React.FC = () => {
     setSliceEstimate(null);
     setQuotation(null);
     setAddedFeedback(false);
+    setConfirmedOrder(null);
+    setIdempotencyKey(newIdempotencyKey());
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (editOrderId) navigate('/custom-3d-printing');
+  };
+
+  const handleConfirmDirectOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fileId) {
+      setErrorMsg('Please upload an .stl file and wait for slicing before confirming your order.');
+      return;
+    }
+    if (customerName.trim().length < 2) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+    const cleanPhone = customerPhone.replace(/[^0-9]/g, '');
+    if (cleanPhone.length < 10) {
+      setErrorMsg('Please enter a valid 10-digit WhatsApp / mobile number.');
+      return;
+    }
+    if (confirmingOrder) return;
+
+    setErrorMsg('');
+    setConfirmingOrder(true);
+    try {
+      const res = await api.custom3dPrinting.confirmOrder({
+        fileId,
+        material: 'PLA',
+        infill,
+        layerHeight,
+        printQuality,
+        quantity,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        customerEmail: customerEmail.trim() || undefined,
+        shippingAddress: cityPin.trim() ? { summary: cityPin.trim() } : undefined,
+        notes: orderNotes.trim() || undefined,
+        idempotencyKey
+      });
+
+      setConfirmedOrder(res.order);
+      setConfirmedWaInfo(res.whatsappNotification || null);
+      setIdempotencyKey(newIdempotencyKey());
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to confirm custom 3D printing order.');
+    } finally {
+      setConfirmingOrder(false);
+    }
   };
 
   const handleAddOrUpdateCart = async () => {
@@ -331,7 +419,116 @@ export const Custom3dPrintingPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Error Notification */}
+        {/* Confirmation Screen after Direct "CONFIRM 3D PRINTING ORDER" */}
+        {confirmedOrder && (
+          <div className="bg-white rounded-2xl border-2 border-emerald-300 p-6 sm:p-8 shadow-md space-y-5">
+            <div className="flex items-start space-x-3 border-b border-gray-100 pb-4">
+              <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <CheckCircle2 size={28} />
+              </div>
+              <div>
+                <h2 className="text-lg sm:text-2xl font-black text-emerald-800">
+                  YOUR CUSTOM 3D PRINTING ORDER HAS BEEN RECEIVED!
+                </h2>
+                <p className="text-xs sm:text-sm text-gray-600 mt-1">
+                  Our VK Technology team will review your 3D model and contact you through WhatsApp regarding your order.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-gray-50 p-4 rounded-xl border border-gray-200">
+              <div>
+                <span className="text-gray-500 block">Order ID</span>
+                <strong className="font-mono text-gray-900">{confirmedOrder.orderId}</strong>
+              </div>
+              <div>
+                <span className="text-gray-500 block">Customer</span>
+                <strong className="text-gray-900">{confirmedOrder.customerName}</strong>
+                <span className="block text-[11px] text-gray-600">{confirmedOrder.customerPhone}</span>
+              </div>
+              <div>
+                <span className="text-gray-500 block">Uploaded STL</span>
+                <strong className="text-gray-900 truncate block">{confirmedOrder.originalFileName}</strong>
+                <span className="text-[11px] text-gray-600">
+                  PLA • {confirmedOrder.infill}% infill • {confirmedOrder.layerHeight} mm
+                </span>
+              </div>
+              <div>
+                <span className="text-gray-500 block">Current Status</span>
+                <span className="inline-block mt-0.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                  {confirmedOrder.orderStatus || 'Pending'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="bg-white border border-gray-200 rounded-xl p-3">
+                <span className="text-gray-500 block">Estimated Weight</span>
+                <strong className="text-sm text-gray-900">
+                  {confirmedOrder.estimatedWeight}g × {confirmedOrder.quantity} pcs
+                </strong>
+              </div>
+              <div className="bg-white border border-gray-200 rounded-xl p-3">
+                <span className="text-gray-500 block">Printing Charges</span>
+                <strong className="text-sm text-gray-900">
+                  ₹{Number(confirmedOrder.printingSubtotal).toLocaleString('en-IN')}
+                </strong>
+              </div>
+              <div className="bg-white border border-gray-200 rounded-xl p-3">
+                <span className="text-gray-500 block">Shipping Charges</span>
+                <strong className="text-sm text-gray-900">
+                  {Number(confirmedOrder.shippingCharge) === 0
+                    ? 'FREE (₹0)'
+                    : `₹${Number(confirmedOrder.shippingCharge).toLocaleString('en-IN')}`}
+                </strong>
+              </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <span className="text-amber-800 block font-semibold">Total Quotation</span>
+                <strong className="text-base font-black text-vk-price">
+                  ₹{Number(confirmedOrder.finalTotal).toLocaleString('en-IN')}
+                </strong>
+              </div>
+            </div>
+
+            {confirmedWaInfo && (
+              <div className="text-[11px] text-gray-500 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                <span>
+                  Owner WhatsApp Notification:{' '}
+                  <strong
+                    className={
+                      confirmedWaInfo.status === 'SENT'
+                        ? 'text-emerald-700'
+                        : confirmedWaInfo.status === 'FAILED'
+                          ? 'text-amber-700'
+                          : 'text-gray-700'
+                    }
+                  >
+                    {confirmedWaInfo.status === 'SENT'
+                      ? 'Delivered via WhatsApp Cloud API'
+                      : 'Order saved — WhatsApp Cloud API delivery logged as pending/retryable in Admin'}
+                  </strong>
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDeleteModel}
+                    className="px-4 py-2 rounded-lg bg-gray-900 text-white font-bold hover:bg-gray-800"
+                  >
+                    Upload Another 3D Design
+                  </button>
+                  <Link
+                    to="/products"
+                    className="px-4 py-2 rounded-lg border border-gray-300 font-bold text-gray-700 hover:bg-gray-50"
+                  >
+                    Browse Store
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Error & Upload Success Notifications */}
         {errorMsg && (
           <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 flex items-start space-x-3 shadow-sm">
             <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-600" />
@@ -339,18 +536,26 @@ export const Custom3dPrintingPage: React.FC = () => {
           </div>
         )}
 
+        {uploadSuccessMsg && !errorMsg && !confirmedOrder && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3.5 flex items-center space-x-2.5 shadow-sm">
+            <CheckCircle2 size={17} className="shrink-0 text-emerald-600" />
+            <span className="text-xs sm:text-sm font-semibold">{uploadSuccessMsg}</span>
+          </div>
+        )}
+
         {/* Main Two-Column Studio Workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column (7 cols): Upload STL + Interactive Three.js 3D Preview + Slicer Specs */}
           <div className="lg:col-span-7 space-y-5">
-            {/* Hidden file input shared between Dropzone & Replace button */}
+            {/* Hidden file input shared between Dropzone & Replace button (broad mobile + desktop STL MIME support) */}
             <input
               ref={fileInputRef}
               type="file"
-              accept=".stl"
+              accept=".stl,.STL,model/stl,application/sla,application/vnd.ms-pki.stl,application/octet-stream"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
+                e.target.value = '';
                 if (f) handleFileUpload(f);
               }}
             />
@@ -729,14 +934,25 @@ export const Custom3dPrintingPage: React.FC = () => {
                     <strong className="text-emerald-700">₹0</strong>
                   </div>
                   <div className="flex justify-between text-gray-500">
-                    <span>Shipping charges:</span>
-                    <span>Calculated separately</span>
+                    <span>Shipping charges (separate):</span>
+                    <span>
+                      {quotation.printingSubtotal >= 999 ? (
+                        <strong className="text-emerald-700">FREE (₹0)</strong>
+                      ) : (
+                        '₹60'
+                      )}
+                    </span>
                   </div>
 
                   <div className="pt-3 mt-2 border-t border-gray-200 flex justify-between items-center text-sm sm:text-base font-extrabold text-gray-900">
-                    <span>Estimated total before shipping:</span>
+                    <span>Final quotation (incl. shipping):</span>
                     <span className="text-xl text-vk-price">
-                      ₹{quotation.printingSubtotal.toLocaleString('en-IN')}
+                      ₹
+                      {(
+                        Math.round(
+                          (quotation.printingSubtotal + (quotation.printingSubtotal >= 999 ? 0 : 60)) * 100
+                        ) / 100
+                      ).toLocaleString('en-IN')}
                     </span>
                   </div>
                 </div>
@@ -747,12 +963,92 @@ export const Custom3dPrintingPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Direct Custom 3D Order Customer Details & "CONFIRM 3D PRINTING ORDER" CTA */}
+              {!editOrderId && (
+                <form onSubmit={handleConfirmDirectOrder} className="space-y-3 pt-3 border-t border-gray-100">
+                  <div className="text-xs font-extrabold text-gray-900">
+                    Customer Details for Instant Order Confirmation
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="relative">
+                      <User size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="text"
+                        placeholder="Full Name *"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        required
+                        className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                    <div className="relative">
+                      <Phone size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="tel"
+                        placeholder="WhatsApp / Mobile Number *"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        required
+                        className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                    <div className="relative">
+                      <Mail size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="email"
+                        placeholder="Email Address (Optional)"
+                        value={customerEmail}
+                        onChange={(e) => setCustomerEmail(e.target.value)}
+                        className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                    <div className="relative">
+                      <MapPin size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="text"
+                        placeholder="Delivery City & Pincode"
+                        value={cityPin}
+                        onChange={(e) => setCityPin(e.target.value)}
+                        className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    placeholder="Optional print notes (tolerance, color preference, support notes)"
+                    value={orderNotes}
+                    onChange={(e) => setOrderNotes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={!fileId || uploading || quoting || confirmingOrder}
+                    className="w-full bg-gray-900 hover:bg-gray-800 text-amber-400 font-extrabold py-3.5 rounded-xl text-sm shadow transition flex items-center justify-center space-x-2 disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.99]"
+                  >
+                    {confirmingOrder ? (
+                      <>
+                        <Loader2 size={18} className="animate-spin" />
+                        <span>Confirming Order &amp; Notifying Owner...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 size={18} />
+                        <span>CONFIRM 3D PRINTING ORDER</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+
               {/* Add to Cart / Update CTA */}
               <button
                 type="button"
                 onClick={handleAddOrUpdateCart}
                 disabled={!fileId || uploading || quoting || addingToCart}
-                className="w-full bg-amber-400 hover:bg-amber-500 text-gray-950 font-extrabold py-3.5 rounded-xl text-sm shadow transition flex items-center justify-center space-x-2 disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.99]"
+                className="w-full bg-amber-400 hover:bg-amber-500 text-gray-950 font-extrabold py-3 rounded-xl text-xs sm:text-sm shadow transition flex items-center justify-center space-x-2 disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.99]"
               >
                 {addingToCart ? (
                   <>

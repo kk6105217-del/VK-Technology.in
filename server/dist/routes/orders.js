@@ -382,6 +382,13 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                 database_js_1.db.prepare('UPDATE coupons SET times_used = times_used + 1 WHERE id = ?').run(appliedCoupon.id);
             }
             await (0, cart_js_1.clearCartForIdentity)(userId, guestId);
+            // Dispatch Owner WhatsApp Notification specifically for any Custom 3D Printing items in this order
+            for (const c of validatedCustomItems) {
+                try {
+                    await (0, notifications_js_1.dispatchCustomPrintOwnerWhatsApp)(c.customOrderId);
+                }
+                catch { }
+            }
             // Record in upi_payments table if UPI QR
             if (payment_method === 'upi_qr') {
                 database_js_1.db.prepare(`
@@ -538,6 +545,15 @@ exports.ordersRouter.post('/verify-payment', auth_js_1.optionalToken, async (req
             }
             const guestHdr = (req.headers['x-guest-id'] || '').trim() || null;
             await (0, cart_js_1.clearCartForIdentity)(order.user_id ? Number(order.user_id) : null, guestHdr);
+            const linkedCustoms = database_js_1.db
+                .prepare('SELECT order_id FROM custom_printing_orders WHERE linked_order_id = ?')
+                .all(order.id);
+            for (const lc of linkedCustoms) {
+                try {
+                    await (0, notifications_js_1.dispatchCustomPrintOwnerWhatsApp)(lc.order_id);
+                }
+                catch { }
+            }
         }
         catch { }
         // Decrement stock for confirmed order

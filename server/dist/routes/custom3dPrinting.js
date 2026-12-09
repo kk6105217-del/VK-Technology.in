@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CUSTOM_PRINT_ORDER_STATUSES = exports.MAX_STL_SIZE_BYTES = exports.custom3dPrintingRouter = void 0;
 exports.computeInternalProductionCost = computeInternalProductionCost;
+const crypto_1 = __importDefault(require("crypto"));
 const path_1 = __importDefault(require("path"));
 const express_1 = require("express");
 const multer_1 = __importDefault(require("multer"));
@@ -17,6 +18,7 @@ const CustomPrintingOrder_js_1 = require("../models/CustomPrintingOrder.js");
 const WebsiteSetting_js_1 = require("../models/WebsiteSetting.js");
 const cache_js_1 = require("../utils/cache.js");
 const billing_js_1 = require("../services/billing.js");
+const notifications_js_1 = require("../services/notifications.js");
 const stlSlicer_js_1 = require("../services/stlSlicer.js");
 const stlStorage_js_1 = require("../services/stlStorage.js");
 exports.custom3dPrintingRouter = (0, express_1.Router)();
@@ -52,6 +54,10 @@ const stlUpload = (0, multer_1.default)({
         }
         cb(null, true);
     }
+});
+const chunkUpload = (0, multer_1.default)({
+    storage: multer_1.default.memoryStorage(),
+    limits: { fileSize: 4 * 1024 * 1024 } // 4 MB max per chunk (fits cleanly under Vercel 4.5 MB limit)
 });
 function resolveOptionalAuth(req) {
     if (req.user)
@@ -127,6 +133,7 @@ function parseSliceInputs(body) {
 function formatSqliteCustomOrder(row) {
     let dimensions = { xMm: 0, yMm: 0, zMm: 0, volumeCm3: 0, triangleCount: 0 };
     let internalCostEstimate = null;
+    let customerAddress = null;
     try {
         dimensions = JSON.parse(row.dimensions_json || '{}');
     }
@@ -134,6 +141,11 @@ function formatSqliteCustomOrder(row) {
     try {
         if (row.internal_cost_json)
             internalCostEstimate = JSON.parse(row.internal_cost_json);
+    }
+    catch { }
+    try {
+        if (row.customer_address_json)
+            customerAddress = JSON.parse(row.customer_address_json);
     }
     catch { }
     return {
@@ -145,6 +157,7 @@ function formatSqliteCustomOrder(row) {
         customerName: row.customer_name,
         customerEmail: row.customer_email || null,
         customerPhone: row.customer_phone,
+        customerAddress,
         stlFileId: row.stl_file_id,
         stlFileUrl: row.stl_file_url,
         originalFileName: row.original_file_name,
@@ -165,10 +178,79 @@ function formatSqliteCustomOrder(row) {
         paymentStatus: row.payment_status || 'Pending Payment',
         orderStatus: row.order_status || 'Pending',
         adminNotes: row.admin_notes || '',
+        idempotencyKey: row.idempotency_key || null,
+        whatsappNotificationStatus: row.whatsapp_notification_status || 'PENDING',
+        whatsappMessageId: row.whatsapp_message_id || null,
+        whatsappNotificationError: row.whatsapp_notification_error || null,
+        whatsappNotificationSentAt: row.whatsapp_notification_sent_at || null,
+        whatsappRetryCount: Number(row.whatsapp_retry_count || 0),
         internalCostEstimate,
         createdAt: row.created_at,
         updatedAt: row.updated_at
     };
+}
+// Shared helper to validate STL bytes, persist in GridFS + disk, slice & compute ₹10/g PLA quote
+async function finalizeStlBufferUpload(stlBuffer, originalFileName, req, res) {
+    const user = resolveOptionalAuth(req);
+    const guestId = getGuestId(req);
+    const ext = path_1.default.extname(originalFileName || '').toLowerCase();
+    if (ext !== '.stl') {
+        res.status(400).json({ error: 'Only .stl 3D model files are supported for Version 1.' });
+        return;
+    }
+    if (stlBuffer.length <= 0) {
+        res.status(400).json({ error: 'Uploaded STL file is empty.' });
+        return;
+    }
+    if (stlBuffer.length > exports.MAX_STL_SIZE_BYTES) {
+        res.status(413).json({ error: 'STL file exceeds the 50 MB maximum upload limit.' });
+        return;
+    }
+    let cfg;
+    try {
+        cfg = parseSliceInputs(req.body);
+    }
+    catch (cfgErr) {
+        res.status(400).json({ error: cfgErr.message });
+        return;
+    }
+    let parsedMesh;
+    try {
+        parsedMesh = (0, stlSlicer_js_1.parseStlBuffer)(stlBuffer);
+    }
+    catch (parseErr) {
+        res.status(400).json({ error: parseErr.message || 'Invalid STL mesh geometry.' });
+        return;
+    }
+    const stored = await (0, stlStorage_js_1.storeStlFileSecurely)({
+        buffer: stlBuffer,
+        originalFileName,
+        userId: user?.id ? Number(user.id) : null,
+        guestId,
+        dimensions: parsedMesh.dimensions
+    });
+    const settings = await (0, stlSlicer_js_1.getPrintingEngineSettings)();
+    const sliceEstimate = await (0, stlSlicer_js_1.sliceStlModel)(stlBuffer, {
+        material: 'PLA',
+        infill: cfg.infill,
+        layerHeight: cfg.layerHeight,
+        printQuality: cfg.printQuality
+    }, parsedMesh);
+    const quotation = (0, billing_js_1.calculateCustomPrintPricing)(sliceEstimate.estimatedWeightGrams, cfg.quantity, settings.ratePerGram);
+    const fileUrl = `/api/custom-3d-printing/files/${stored.fileId}`;
+    res.status(201).json({
+        success: true,
+        fileId: stored.fileId,
+        fileUrl,
+        stlFileUrl: fileUrl,
+        originalFileName: stored.originalFileName,
+        sanitizedFileName: stored.sanitizedFileName,
+        fileSize: stored.fileSize,
+        format: parsedMesh.format,
+        dimensions: parsedMesh.dimensions,
+        sliceEstimate,
+        quotation
+    });
 }
 // Public configuration & active printing rules
 exports.custom3dPrintingRouter.get('/config', async (_req, res) => {
@@ -203,15 +285,44 @@ exports.custom3dPrintingRouter.get('/config', async (_req, res) => {
         res.status(500).json({ error: 'Failed to load custom 3D printing configuration.' });
     }
 });
-// Upload STL file (max 50MB), validate binary/ASCII mesh, slice with default/selected PLA profile & return quotation
-exports.custom3dPrintingRouter.post('/upload-stl', (req, res, next) => {
-    stlUpload.any()(req, res, (err) => {
-        if (err) {
-            if (err.code === 'LIMIT_FILE_SIZE') {
-                res.status(413).json({ error: 'STL file exceeds the 50 MB maximum upload limit.' });
+// Direct STL upload endpoint (mounted at both /api/custom-3d-printing/upload-stl & /api/custom-printing/upload)
+const handleSingleStlUpload = [
+    (req, res, next) => {
+        stlUpload.any()(req, res, (err) => {
+            if (err) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    res.status(413).json({ error: 'STL file exceeds the 50 MB maximum upload limit.' });
+                    return;
+                }
+                res.status(400).json({ error: err.message || 'Invalid STL file upload.' });
                 return;
             }
-            res.status(400).json({ error: err.message || 'Invalid STL file upload.' });
+            next();
+        });
+    },
+    async (req, res) => {
+        try {
+            (0, cache_js_1.setPrivateCacheControl)(res);
+            const files = req.files || [];
+            const uploaded = files.find((f) => f.fieldname === 'stlFile' || f.fieldname === 'file') || files[0];
+            if (!uploaded) {
+                res.status(400).json({ error: 'Please select or drop an .stl 3D model file.' });
+                return;
+            }
+            await finalizeStlBufferUpload(uploaded.buffer, uploaded.originalname, req, res);
+        }
+        catch (error) {
+            res.status(500).json({ error: error.message || 'Failed to process uploaded STL model.' });
+        }
+    }
+];
+exports.custom3dPrintingRouter.post('/upload-stl', ...handleSingleStlUpload);
+exports.custom3dPrintingRouter.post('/upload', ...handleSingleStlUpload);
+// Chunked STL Upload (bypasses Vercel 4.5 MB request gateway limit so up to 50 MB STLs succeed persistently)
+exports.custom3dPrintingRouter.post('/upload-chunk', (req, res, next) => {
+    chunkUpload.single('chunk')(req, res, (err) => {
+        if (err) {
+            res.status(400).json({ error: err.message || 'Invalid upload chunk.' });
             return;
         }
         next();
@@ -219,12 +330,79 @@ exports.custom3dPrintingRouter.post('/upload-stl', (req, res, next) => {
 }, async (req, res) => {
     try {
         (0, cache_js_1.setPrivateCacheControl)(res);
+        const uploadId = String(req.body?.uploadId || '').trim();
+        const chunkIndex = Number(req.body?.chunkIndex);
+        const totalChunks = Number(req.body?.totalChunks);
+        const originalFileName = String(req.body?.originalFileName || 'model.stl');
+        if (!uploadId || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 30) {
+            res.status(400).json({ error: 'Invalid chunked upload metadata.' });
+            return;
+        }
+        if (path_1.default.extname(originalFileName).toLowerCase() !== '.stl') {
+            res.status(400).json({ error: 'Only .stl 3D model files are supported for Version 1.' });
+            return;
+        }
+        if (!req.file?.buffer) {
+            res.status(400).json({ error: 'Missing STL chunk payload.' });
+            return;
+        }
+        await (0, stlStorage_js_1.storeStlUploadChunk)({
+            uploadId,
+            chunkIndex,
+            totalChunks,
+            chunkBuffer: req.file.buffer
+        });
+        res.json({ success: true, uploadId, chunkIndex, totalChunks });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message || 'Failed to store STL upload chunk.' });
+    }
+});
+exports.custom3dPrintingRouter.post('/upload-complete', async (req, res) => {
+    try {
+        (0, cache_js_1.setPrivateCacheControl)(res);
+        const uploadId = String(req.body?.uploadId || '').trim();
+        const totalChunks = Number(req.body?.totalChunks);
+        const originalFileName = String(req.body?.originalFileName || 'model.stl');
+        const totalSize = Number(req.body?.totalSize || 0);
+        if (!uploadId || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 30) {
+            res.status(400).json({ error: 'Invalid upload completion parameters.' });
+            return;
+        }
+        if (totalSize > exports.MAX_STL_SIZE_BYTES) {
+            res.status(413).json({ error: 'STL file exceeds the 50 MB maximum upload limit.' });
+            return;
+        }
+        const assembledBuffer = await (0, stlStorage_js_1.assembleStlUploadChunks)(uploadId, totalChunks);
+        await finalizeStlBufferUpload(assembledBuffer, originalFileName, req, res);
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message || 'Failed to assemble uploaded STL file.' });
+    }
+});
+// Direct Custom 3D Printing Order Confirmation (saves to MongoDB + SQLite & dispatches Owner WhatsApp)
+exports.custom3dPrintingRouter.post('/confirm-order', async (req, res) => {
+    try {
+        (0, cache_js_1.setPrivateCacheControl)(res);
         const user = resolveOptionalAuth(req);
         const guestId = getGuestId(req);
-        const files = req.files || [];
-        const uploaded = files.find((f) => f.fieldname === 'stlFile' || f.fieldname === 'file') || files[0];
-        if (!uploaded) {
-            res.status(400).json({ error: 'Please select or drop an .stl 3D model file.' });
+        const fileId = String(req.body?.fileId || '').trim();
+        const customerName = String(req.body?.customerName || '').trim();
+        const customerPhone = String(req.body?.customerPhone || '').trim();
+        const customerEmail = req.body?.customerEmail ? String(req.body.customerEmail).trim().toLowerCase() : null;
+        const customerAddress = req.body?.shippingAddress || req.body?.customerAddress || null;
+        const notes = req.body?.notes ? String(req.body.notes).trim() : '';
+        const idempotencyKey = req.body?.idempotencyKey ? String(req.body.idempotencyKey).trim().slice(0, 128) : null;
+        if (!fileId) {
+            res.status(400).json({ error: 'Please upload a valid STL file first.' });
+            return;
+        }
+        if (customerName.length < 2) {
+            res.status(400).json({ error: 'Customer name must be at least 2 characters.' });
+            return;
+        }
+        if (!(0, notifications_js_1.isValidWhatsAppNumber)(customerPhone)) {
+            res.status(400).json({ error: 'Please enter a valid 10-digit WhatsApp / mobile phone number.' });
             return;
         }
         let cfg;
@@ -235,44 +413,139 @@ exports.custom3dPrintingRouter.post('/upload-stl', (req, res, next) => {
             res.status(400).json({ error: cfgErr.message });
             return;
         }
-        // Strictly parse and validate actual STL geometry content (never just filename)
-        let parsedMesh;
-        try {
-            parsedMesh = (0, stlSlicer_js_1.parseStlBuffer)(uploaded.buffer);
+        // Prevent duplicate orders if customer clicks CONFIRM multiple times
+        if (idempotencyKey) {
+            const existingSqlite = database_js_1.db
+                .prepare('SELECT * FROM custom_printing_orders WHERE idempotency_key = ? LIMIT 1')
+                .get(idempotencyKey);
+            if (existingSqlite) {
+                const formatted = formatSqliteCustomOrder(existingSqlite);
+                res.status(200).json({
+                    success: true,
+                    duplicatePrevented: true,
+                    message: 'YOUR CUSTOM 3D PRINTING ORDER HAS BEEN RECEIVED!',
+                    order: formatted
+                });
+                return;
+            }
+            if ((0, database_js_2.isMongoConnected)()) {
+                const existingMongo = await CustomPrintingOrder_js_1.CustomPrintingOrder.findOne({ idempotencyKey }).lean();
+                if (existingMongo) {
+                    res.status(200).json({
+                        success: true,
+                        duplicatePrevented: true,
+                        message: 'YOUR CUSTOM 3D PRINTING ORDER HAS BEEN RECEIVED!',
+                        order: existingMongo
+                    });
+                    return;
+                }
+            }
         }
-        catch (parseErr) {
-            res.status(400).json({ error: parseErr.message || 'Invalid STL mesh geometry.' });
+        const meta = await (0, stlStorage_js_1.getStlMetadata)(fileId);
+        const stlBuffer = await (0, stlStorage_js_1.readStlBuffer)(fileId);
+        if (!meta || !stlBuffer) {
+            res.status(404).json({ error: 'Uploaded STL file not found. Please re-upload your STL model.' });
             return;
         }
-        const stored = await (0, stlStorage_js_1.storeStlFileSecurely)({
-            buffer: uploaded.buffer,
-            originalFileName: uploaded.originalname,
-            userId: user?.id ? Number(user.id) : null,
-            guestId,
-            dimensions: parsedMesh.dimensions
-        });
+        const parsedMesh = (0, stlSlicer_js_1.parseStlBuffer)(stlBuffer);
         const settings = await (0, stlSlicer_js_1.getPrintingEngineSettings)();
-        const sliceEstimate = await (0, stlSlicer_js_1.sliceStlModel)(uploaded.buffer, {
+        const sliceRes = await (0, stlSlicer_js_1.sliceStlModel)(stlBuffer, {
             material: 'PLA',
             infill: cfg.infill,
             layerHeight: cfg.layerHeight,
             printQuality: cfg.printQuality
         }, parsedMesh);
-        const quotation = (0, billing_js_1.calculateCustomPrintPricing)(sliceEstimate.estimatedWeightGrams, cfg.quantity, settings.ratePerGram);
+        // Server-side authoritative pricing: Weight × Rate (₹10/g default) × Quantity + separate shipping
+        const pricing = (0, billing_js_1.calculateCustomPrintPricing)(sliceRes.estimatedWeightGrams, cfg.quantity, settings.ratePerGram);
+        const shippingCharge = pricing.printingSubtotal > 0 && pricing.printingSubtotal < 999 ? 60 : 0;
+        const finalTotal = (0, billing_js_1.roundCurrency)(pricing.printingSubtotal + shippingCharge);
+        const internalCostEstimate = computeInternalProductionCost(pricing.estimatedWeightPerPieceGrams, pricing.quantity, sliceRes.estimatedPrintTimeMinutes, pricing.printingSubtotal, settings.internalCosts);
+        const orderId = `3DP-${Date.now().toString(36).toUpperCase()}-${crypto_1.default.randomBytes(3).toString('hex').toUpperCase()}`;
+        const stlFileUrl = `/api/custom-3d-printing/files/${fileId}`;
+        // Persist in SQLite
+        database_js_1.db.prepare(`
+      INSERT INTO custom_printing_orders (
+        order_id, linked_order_id, linked_order_number, user_id, guest_id,
+        customer_name, customer_email, customer_phone,
+        stl_file_id, stl_file_url, original_file_name, file_size, dimensions_json,
+        material, infill, layer_height, print_quality,
+        estimated_weight, estimated_print_time_minutes, slicer_engine,
+        rate_per_gram, quantity, printing_subtotal, shipping_charge, final_total,
+        payment_status, order_status, admin_notes, internal_cost_json,
+        idempotency_key, customer_address_json, whatsapp_notification_status
+      ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(orderId, user?.id ? Number(user.id) : null, guestId, customerName, customerEmail, customerPhone, fileId, stlFileUrl, meta.originalFileName, meta.fileSize, JSON.stringify(parsedMesh.dimensions), 'PLA', cfg.infill, cfg.layerHeight, cfg.printQuality, pricing.estimatedWeightPerPieceGrams, sliceRes.estimatedPrintTimeMinutes, sliceRes.slicerEngine, pricing.ratePerGram, pricing.quantity, pricing.printingSubtotal, shippingCharge, finalTotal, 'Pending Payment', 'Pending', notes || '', JSON.stringify(internalCostEstimate), idempotencyKey, customerAddress ? JSON.stringify(customerAddress) : null, 'PENDING');
+        // Persist permanently in MongoDB Atlas
+        if ((0, database_js_2.isMongoConnected)()) {
+            await CustomPrintingOrder_js_1.CustomPrintingOrder.create({
+                orderId,
+                linkedOrderId: null,
+                linkedOrderNumber: null,
+                userId: user?.id ? Number(user.id) : null,
+                guestId,
+                customerName,
+                customerEmail,
+                customerPhone,
+                stlFileId: fileId,
+                stlFileUrl,
+                originalFileName: meta.originalFileName,
+                fileSize: meta.fileSize,
+                dimensions: parsedMesh.dimensions,
+                material: 'PLA',
+                infill: cfg.infill,
+                layerHeight: cfg.layerHeight,
+                printQuality: cfg.printQuality,
+                estimatedWeight: pricing.estimatedWeightPerPieceGrams,
+                estimatedPrintTimeMinutes: sliceRes.estimatedPrintTimeMinutes,
+                slicerEngine: sliceRes.slicerEngine,
+                ratePerGram: pricing.ratePerGram,
+                quantity: pricing.quantity,
+                printingSubtotal: pricing.printingSubtotal,
+                shippingCharge,
+                finalTotal,
+                paymentStatus: 'Pending Payment',
+                orderStatus: 'Pending',
+                adminNotes: notes || '',
+                idempotencyKey: idempotencyKey || undefined,
+                customerAddress,
+                whatsappNotificationStatus: 'PENDING',
+                whatsappRetryCount: 0,
+                internalCostEstimate
+            });
+        }
+        // Trigger Owner WhatsApp Notification (never fails/deletes order if WhatsApp API fails)
+        let whatsappNotification = {
+            status: 'FAILED',
+            messageId: null,
+            error: 'Notification not triggered',
+            directWhatsAppUrl: ''
+        };
+        try {
+            whatsappNotification = await (0, notifications_js_1.dispatchCustomPrintOwnerWhatsApp)(orderId);
+        }
+        catch (waErr) {
+            whatsappNotification = {
+                status: 'FAILED',
+                messageId: null,
+                error: waErr?.message || 'WhatsApp dispatch error',
+                directWhatsAppUrl: ''
+            };
+        }
+        const freshSqlite = database_js_1.db
+            .prepare('SELECT * FROM custom_printing_orders WHERE order_id = ?')
+            .get(orderId);
+        const savedOrder = freshSqlite
+            ? formatSqliteCustomOrder(freshSqlite)
+            : ((0, database_js_2.isMongoConnected)() ? await CustomPrintingOrder_js_1.CustomPrintingOrder.findOne({ orderId }).lean() : null);
         res.status(201).json({
-            fileId: stored.fileId,
-            stlFileUrl: `/api/custom-3d-printing/files/${stored.fileId}`,
-            originalFileName: stored.originalFileName,
-            sanitizedFileName: stored.sanitizedFileName,
-            fileSize: stored.fileSize,
-            format: parsedMesh.format,
-            dimensions: parsedMesh.dimensions,
-            sliceEstimate,
-            quotation
+            success: true,
+            message: 'YOUR CUSTOM 3D PRINTING ORDER HAS BEEN RECEIVED!',
+            order: savedOrder,
+            whatsappNotification
         });
     }
     catch (error) {
-        res.status(500).json({ error: error.message || 'Failed to process uploaded STL model.' });
+        res.status(500).json({ error: error.message || 'Failed to confirm custom 3D printing order.' });
     }
 });
 // Server-side slicing & quotation recalculation when customer changes PLA settings or quantity
@@ -494,6 +767,12 @@ exports.custom3dPrintingRouter.get('/admin/orders', auth_js_1.authenticateToken,
                         paymentStatus: m.paymentStatus || 'Pending Payment',
                         orderStatus: m.orderStatus || 'Pending',
                         adminNotes: m.adminNotes || '',
+                        customerAddress: m.customerAddress || null,
+                        whatsappNotificationStatus: m.whatsappNotificationStatus || 'PENDING',
+                        whatsappMessageId: m.whatsappMessageId || null,
+                        whatsappNotificationError: m.whatsappNotificationError || null,
+                        whatsappNotificationSentAt: m.whatsappNotificationSentAt || null,
+                        whatsappRetryCount: Number(m.whatsappRetryCount || 0),
                         internalCostEstimate: m.internalCostEstimate || null,
                         createdAt: m.createdAt,
                         updatedAt: m.updatedAt
@@ -660,6 +939,23 @@ exports.custom3dPrintingRouter.post('/admin/orders/:orderId/reject', auth_js_1.a
     }
     catch (error) {
         res.status(500).json({ error: error.message || 'Failed to reject order.' });
+    }
+});
+// Admin manual retry for Owner WhatsApp notification
+exports.custom3dPrintingRouter.post('/admin/orders/:orderId/retry-whatsapp', auth_js_1.authenticateToken, auth_js_1.requireAdmin, async (req, res) => {
+    try {
+        (0, cache_js_1.setPrivateCacheControl)(res);
+        const orderId = String(req.params.orderId || '').trim();
+        const force = req.body?.force !== false;
+        const result = await (0, notifications_js_1.dispatchCustomPrintOwnerWhatsApp)(orderId, { force });
+        (0, database_js_1.recordAuditLog)(req.user.email, 'CUSTOM_3D_WHATSAPP_RETRY', 'custom_printing_order', orderId, { status: result.status, messageId: result.messageId, error: result.error });
+        res.json({
+            success: result.success,
+            whatsappNotification: result
+        });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message || 'Failed to retry WhatsApp notification.' });
     }
 });
 // Admin 3D printing pricing & slicer configuration + audit log

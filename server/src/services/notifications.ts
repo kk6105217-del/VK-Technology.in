@@ -988,6 +988,7 @@ export async function sendOrderStatusUpdate(
   }
 }
 
+export function retryNotification(logId: number): Promise<{ success: boolean; message: string }>;
 export async function retryNotification(logId: number): Promise<{ success: boolean; message: string }> {
   try {
     const log = db.prepare('SELECT * FROM notification_logs WHERE id = ?').get(logId) as any;
@@ -1006,4 +1007,221 @@ export async function retryNotification(logId: number): Promise<{ success: boole
   } catch (e: any) {
     return { success: false, message: e.message || 'Retry failed.' };
   }
+}
+
+// --------------------------------------------------------------------------
+// Custom 3D Printing Owner WhatsApp Notification Dispatcher
+// --------------------------------------------------------------------------
+
+export interface CustomPrintWhatsAppOrder {
+  orderId: string;
+  customerName: string;
+  customerPhone: string;
+  originalFileName: string;
+  infill: number;
+  layerHeight: number;
+  estimatedWeight: number;
+  quantity: number;
+  ratePerGram: number;
+  printingSubtotal: number;
+  shippingCharge: number;
+  finalTotal: number;
+  orderStatus: string;
+}
+
+export function buildCustomPrintOwnerWhatsAppText(order: CustomPrintWhatsAppOrder): string {
+  const baseUrl = (config.frontendUrl || 'https://www.vktechnology.shop').replace(/\/+$/, '');
+  const adminOrderUrl = `${baseUrl}/admin/custom-3d-printing?orderId=${encodeURIComponent(order.orderId)}`;
+  return [
+    'NEW CUSTOM 3D PRINTING ORDER – VK TECHNOLOGY',
+    '',
+    'Hello VK Technology Admin,',
+    '',
+    'A new custom 3D printing order has been received.',
+    '',
+    'Order Details:',
+    `Order ID: ${order.orderId}`,
+    `Customer Name: ${order.customerName}`,
+    `Customer Phone: ${order.customerPhone}`,
+    `STL File: ${order.originalFileName}`,
+    'Material: PLA',
+    `Infill: ${order.infill}%`,
+    `Layer Height: ${order.layerHeight} mm`,
+    `Estimated Weight: ${order.estimatedWeight} grams`,
+    `Quantity: ${order.quantity}`,
+    `Printing Rate: ₹${order.ratePerGram}/gram`,
+    `Printing Charges: ₹${Number(order.printingSubtotal).toFixed(2)}`,
+    `Shipping Charges: ₹${Number(order.shippingCharge).toFixed(2)}`,
+    `Total Amount: ₹${Number(order.finalTotal).toFixed(2)}`,
+    `Order Status: ${order.orderStatus || 'Pending'}`,
+    '',
+    'Please review the uploaded STL model and process the order.',
+    '',
+    'VK TECHNOLOGY',
+    'Custom 3D Printing Service',
+    '',
+    `Admin Dashboard: ${adminOrderUrl}`
+  ].join('\n');
+}
+
+async function persistCustomPrintWhatsAppResult(
+  orderId: string,
+  status: 'SENT' | 'FAILED',
+  errorMsg: string | null,
+  messageId: string | null,
+  retryCount: number
+) {
+  const nowIso = status === 'SENT' ? new Date().toISOString() : null;
+
+  try {
+    db.prepare(`
+      UPDATE custom_printing_orders
+      SET whatsapp_notification_status = ?,
+          whatsapp_message_id = COALESCE(?, whatsapp_message_id),
+          whatsapp_notification_error = ?,
+          whatsapp_notification_sent_at = COALESCE(?, whatsapp_notification_sent_at),
+          whatsapp_retry_count = ?,
+          updated_at = datetime('now')
+      WHERE order_id = ?
+    `).run(status, messageId, errorMsg, nowIso, retryCount, orderId);
+
+    db.prepare(`
+      INSERT INTO notification_logs (order_id, channel, recipient, subject_or_template, status, error_message)
+      VALUES (NULL, 'custom_3d_owner_whatsapp', ?, ?, ?, ?)
+    `).run(orderId, 'vk_custom_3d_order_owner', status.toLowerCase(), errorMsg || messageId || 'OK');
+  } catch (sqlErr: any) {
+    console.warn('[Custom3D WhatsApp] SQLite persist warning:', sqlErr.message);
+  }
+
+  try {
+    if (isMongoConnected()) {
+      const { CustomPrintingOrder } = await import('../models/CustomPrintingOrder.js');
+      const updateSet: Record<string, any> = {
+        whatsappNotificationStatus: status,
+        whatsappNotificationError: errorMsg,
+        whatsappRetryCount: retryCount
+      };
+      if (messageId) updateSet.whatsappMessageId = messageId;
+      if (nowIso) updateSet.whatsappNotificationSentAt = new Date(nowIso);
+
+      await CustomPrintingOrder.updateOne({ orderId }, { $set: updateSet });
+    }
+  } catch (mongoErr: any) {
+    console.warn('[Custom3D WhatsApp] Mongo persist warning:', mongoErr.message);
+  }
+}
+
+export async function dispatchCustomPrintOwnerWhatsApp(
+  orderId: string,
+  options: { force?: boolean; maxRetries?: number } = {}
+): Promise<{
+  success: boolean;
+  status: 'SENT' | 'FAILED';
+  messageId?: string | null;
+  error?: string | null;
+  directWhatsAppUrl: string;
+}> {
+  let order: any = null;
+  try {
+    const row = db.prepare('SELECT * FROM custom_printing_orders WHERE order_id = ?').get(orderId) as any;
+    if (row) {
+      order = {
+        orderId: row.order_id,
+        customerName: row.customer_name,
+        customerPhone: row.customer_phone,
+        originalFileName: row.original_file_name,
+        infill: Number(row.infill || 20),
+        layerHeight: Number(row.layer_height || 0.2),
+        estimatedWeight: Number(row.estimated_weight || 0),
+        quantity: Number(row.quantity || 1),
+        ratePerGram: Number(row.rate_per_gram || 10),
+        printingSubtotal: Number(row.printing_subtotal || 0),
+        shippingCharge: Number(row.shipping_charge || 0),
+        finalTotal: Number(row.final_total || 0),
+        orderStatus: row.order_status || 'Pending',
+        whatsappNotificationStatus: row.whatsapp_notification_status || 'PENDING',
+        whatsappMessageId: row.whatsapp_message_id || null,
+        whatsappRetryCount: Number(row.whatsapp_retry_count || 0)
+      };
+    }
+  } catch {}
+
+  if (!order && isMongoConnected()) {
+    try {
+      const { CustomPrintingOrder } = await import('../models/CustomPrintingOrder.js');
+      const m = await CustomPrintingOrder.findOne({ orderId }).lean();
+      if (m) order = m;
+    } catch {}
+  }
+
+  const ownerWhatsApp = getOwnerWhatsAppNumber();
+  if (!order) {
+    return {
+      success: false,
+      status: 'FAILED',
+      error: `Custom 3D printing order "${orderId}" not found.`,
+      directWhatsAppUrl: `https://api.whatsapp.com/send?phone=${ownerWhatsApp}`
+    };
+  }
+
+  const messageText = buildCustomPrintOwnerWhatsAppText(order);
+  const directWhatsAppUrl = `https://api.whatsapp.com/send?phone=${ownerWhatsApp}&text=${encodeURIComponent(messageText)}`;
+
+  // Prevent duplicate owner notifications for the same confirmed order
+  if (order.whatsappNotificationStatus === 'SENT' && !options.force) {
+    return {
+      success: true,
+      status: 'SENT',
+      messageId: order.whatsappMessageId || null,
+      error: null,
+      directWhatsAppUrl
+    };
+  }
+
+  const maxAttempts = Math.max(1, Math.min(3, (options.maxRetries ?? 1) + 1));
+  const templateName =
+    process.env.WHATSAPP_CUSTOM_PRINT_OWNER_TEMPLATE || config.whatsappOwnerTemplate || 'vk_new_order_owner';
+  const templateParams = [
+    order.orderId,
+    order.customerName,
+    order.customerPhone,
+    order.originalFileName,
+    `${order.estimatedWeight}g x ${order.quantity} = ₹${Number(order.finalTotal).toFixed(2)}`
+  ];
+
+  let lastError: string | null = null;
+  let retryCount = Number(order.whatsappRetryCount || 0);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await sendMetaWhatsAppMessage(ownerWhatsApp, templateName, templateParams, messageText);
+    if (res.success) {
+      await persistCustomPrintWhatsAppResult(order.orderId, 'SENT', null, res.messageId || null, retryCount);
+      return {
+        success: true,
+        status: 'SENT',
+        messageId: res.messageId || null,
+        error: null,
+        directWhatsAppUrl
+      };
+    }
+
+    lastError = res.error || 'Meta WhatsApp Cloud API delivery failed';
+    // Do not waste retries when Cloud API credentials themselves are missing
+    if (lastError.includes('credentials not configured')) {
+      break;
+    }
+    if (attempt < maxAttempts) {
+      retryCount += 1;
+      await new Promise((r) => setTimeout(r, 250 * attempt));
+    }
+  }
+
+  await persistCustomPrintWhatsAppResult(order.orderId, 'FAILED', lastError, null, retryCount);
+  return {
+    success: false,
+    status: 'FAILED',
+    messageId: null,
+    error: lastError,
+    directWhatsAppUrl
+  };
 }

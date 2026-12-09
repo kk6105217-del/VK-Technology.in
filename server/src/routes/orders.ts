@@ -35,7 +35,8 @@ import {
   dispatchOrderNotifications,
   generateOwnerWhatsAppLink,
   generateCustomerWhatsAppLink,
-  resolveOrderData
+  resolveOrderData,
+  dispatchCustomPrintOwnerWhatsApp
 } from '../services/notifications.js';
 
 export const ordersRouter = Router();
@@ -537,6 +538,13 @@ ordersRouter.post('/', optionalToken, async (req: AuthenticatedRequest, res: Res
 
       await clearCartForIdentity(userId, guestId);
 
+      // Dispatch Owner WhatsApp Notification specifically for any Custom 3D Printing items in this order
+      for (const c of validatedCustomItems) {
+        try {
+          await dispatchCustomPrintOwnerWhatsApp(c.customOrderId);
+        } catch {}
+      }
+
       // Record in upi_payments table if UPI QR
       if (payment_method === 'upi_qr') {
         db.prepare(`
@@ -726,6 +734,15 @@ ordersRouter.post('/verify-payment', optionalToken, async (req: Request, res: Re
       }
       const guestHdr = ((req.headers['x-guest-id'] as string) || '').trim() || null;
       await clearCartForIdentity(order.user_id ? Number(order.user_id) : null, guestHdr);
+
+      const linkedCustoms = db
+        .prepare('SELECT order_id FROM custom_printing_orders WHERE linked_order_id = ?')
+        .all(order.id) as Array<{ order_id: string }>;
+      for (const lc of linkedCustoms) {
+        try {
+          await dispatchCustomPrintOwnerWhatsApp(lc.order_id);
+        } catch {}
+      }
     } catch {}
 
     // Decrement stock for confirmed order

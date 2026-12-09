@@ -169,6 +169,13 @@ export interface CustomPrintingOrderRecord {
   paymentStatus: string;
   orderStatus: CustomPrintOrderStatus;
   adminNotes?: string;
+  idempotencyKey?: string | null;
+  customerAddress?: Record<string, any> | null;
+  whatsappNotificationStatus?: 'PENDING' | 'SENT' | 'FAILED';
+  whatsappMessageId?: string | null;
+  whatsappNotificationError?: string | null;
+  whatsappNotificationSentAt?: string | null;
+  whatsappRetryCount?: number;
   internalCostEstimate?: {
     filamentCost: number;
     electricityCost: number;

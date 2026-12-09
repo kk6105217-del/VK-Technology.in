@@ -75,6 +75,7 @@ export const AdminCustom3dPrinting: React.FC = () => {
   // Live 3D STL Preview Modal
   const [previewOrder, setPreviewOrder] = useState<CustomPrintingOrderRecord | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [retryingWaId, setRetryingWaId] = useState<string | null>(null);
 
   // Edit Quote & Status Modal
   const [editingOrder, setEditingOrder] = useState<CustomPrintingOrderRecord | null>(null);
@@ -195,6 +196,25 @@ export const AdminCustom3dPrinting: React.FC = () => {
       await loadOrders();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to reject order.');
+    }
+  };
+
+  const handleRetryWhatsApp = async (order: CustomPrintingOrderRecord) => {
+    setRetryingWaId(order.orderId);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.custom3dPrinting.adminRetryWhatsApp(order.orderId);
+      if (res.success) {
+        setSuccessMsg(`Owner WhatsApp sent for ${order.orderId} (Msg ID: ${res.whatsappNotification.messageId || 'OK'}).`);
+      } else {
+        setErrorMsg(`WhatsApp delivery failed for ${order.orderId}: ${res.whatsappNotification.error || 'Check Cloud API credentials.'}`);
+      }
+      await loadOrders();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to retry WhatsApp notification.');
+    } finally {
+      setRetryingWaId(null);
     }
   };
 
@@ -613,6 +633,25 @@ export const AdminCustom3dPrinting: React.FC = () => {
                         {order.orderStatus}
                       </span>
                       <div className="text-[10px] text-gray-500 font-medium">{order.paymentStatus}</div>
+                      <div className="pt-0.5">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            order.whatsappNotificationStatus === 'SENT'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : order.whatsappNotificationStatus === 'FAILED'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-gray-100 text-gray-700'
+                          }`}
+                          title={order.whatsappNotificationError || order.whatsappMessageId || ''}
+                        >
+                          WA Owner: {order.whatsappNotificationStatus || 'PENDING'}
+                        </span>
+                        {order.whatsappNotificationError && (
+                          <div className="text-[9px] text-red-600 truncate max-w-[140px]" title={order.whatsappNotificationError}>
+                            {order.whatsappNotificationError}
+                          </div>
+                        )}
+                      </div>
                     </td>
 
                     <td className="p-3.5 align-top text-right">
@@ -644,6 +683,18 @@ export const AdminCustom3dPrinting: React.FC = () => {
                           <Edit3 size={12} />
                           <span>Manage</span>
                         </button>
+
+                        {order.whatsappNotificationStatus !== 'SENT' && (
+                          <button
+                            onClick={() => handleRetryWhatsApp(order)}
+                            disabled={retryingWaId === order.orderId}
+                            className="px-2 py-1.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center space-x-1"
+                            title="Retry Owner WhatsApp Notification"
+                          >
+                            <RefreshCw size={11} className={retryingWaId === order.orderId ? 'animate-spin' : ''} />
+                            <span>Retry WA</span>
+                          </button>
+                        )}
 
                         {order.orderStatus !== 'Quotation Approved' && order.orderStatus !== 'Rejected' && (
                           <button

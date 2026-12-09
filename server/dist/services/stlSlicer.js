@@ -100,11 +100,31 @@ function parseStlBuffer(buffer) {
     if (!buffer || !Buffer.isBuffer(buffer) || buffer.length < 84) {
         throw new Error('Invalid STL file: file is too small or empty.');
     }
-    // Check exact binary STL size match first (handles binary STLs whose 80-byte header starts with "solid")
+    // Strictly reject disguised common non-STL headers (PNG, JPEG, PDF, ZIP, HTML, JSON)
+    const magicHex = buffer.subarray(0, 8).toString('hex').toLowerCase();
+    const textHead = buffer.subarray(0, Math.min(256, buffer.length)).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+    const lowerHead = textHead.toLowerCase();
+    if (magicHex.startsWith('89504e47') || // PNG
+        magicHex.startsWith('ffd8ff') || // JPEG
+        magicHex.startsWith('25504446') || // PDF
+        magicHex.startsWith('504b0304') || // ZIP/OBJ-Archive
+        magicHex.startsWith('47494638') || // GIF
+        lowerHead.startsWith('<!doctype') ||
+        lowerHead.startsWith('<html') ||
+        lowerHead.startsWith('<svg') ||
+        lowerHead.startsWith('{')) {
+        throw new Error('Invalid STL file: uploaded file content is not a valid STL 3D mesh.');
+    }
+    // Distinguish ASCII STL ("solid ... facet normal") from Binary STL even if binary header begins with "solid"
+    const looksAsciiStl = lowerHead.startsWith('solid') && /facet\s+normal/i.test(buffer.subarray(0, Math.min(4096, buffer.length)).toString('utf8'));
     const binaryTriangleCount = buffer.readUInt32LE(80);
     const expectedBinarySize = 84 + binaryTriangleCount * 50;
-    const isExactBinary = binaryTriangleCount >= 4 && binaryTriangleCount <= 5_000_000 && buffer.length === expectedBinarySize;
-    let format = isExactBinary ? 'binary' : 'ascii';
+    const isValidBinary = !looksAsciiStl &&
+        binaryTriangleCount >= 4 &&
+        binaryTriangleCount <= 5_000_000 &&
+        buffer.length >= expectedBinarySize &&
+        buffer.length <= expectedBinarySize + 2048;
+    let format = isValidBinary ? 'binary' : 'ascii';
     let vertices;
     let normals;
     let triangleCount = 0;
@@ -148,13 +168,12 @@ function parseStlBuffer(buffer) {
         }
     }
     else {
-        // Parse ASCII STL
-        const head = buffer.subarray(0, Math.min(256, buffer.length)).toString('utf8').trimStart();
-        if (!head.toLowerCase().startsWith('solid')) {
+        // Parse ASCII STL (case-insensitive for all CAD exporters)
+        if (!lowerHead.startsWith('solid')) {
             throw new Error('Invalid STL format: unrecognized binary size and missing ASCII "solid" header.');
         }
         const text = buffer.toString('utf8');
-        const vertexRegex = /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
+        const vertexRegex = /vertex\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/gi;
         const rawCoords = [];
         let match;
         while ((match = vertexRegex.exec(text)) !== null) {

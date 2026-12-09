@@ -499,6 +499,13 @@ function initDatabase() {
       order_status TEXT NOT NULL DEFAULT 'Pending',
       admin_notes TEXT,
       internal_cost_json TEXT,
+      idempotency_key TEXT,
+      customer_address_json TEXT,
+      whatsapp_notification_status TEXT NOT NULL DEFAULT 'PENDING',
+      whatsapp_message_id TEXT,
+      whatsapp_notification_error TEXT,
+      whatsapp_notification_sent_at TEXT,
+      whatsapp_retry_count INTEGER DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY(linked_order_id) REFERENCES orders(id) ON DELETE SET NULL,
@@ -564,6 +571,34 @@ function initDatabase() {
         catch (e) { }
         try {
             exports.db.exec(`ALTER TABLE orders ADD COLUMN whatsapp_message_id TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN idempotency_key TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN customer_address_json TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN whatsapp_notification_status TEXT DEFAULT 'PENDING';`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN whatsapp_message_id TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN whatsapp_notification_error TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN whatsapp_notification_sent_at TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE custom_printing_orders ADD COLUMN whatsapp_retry_count INTEGER DEFAULT 0;`);
         }
         catch (e) { }
         try {

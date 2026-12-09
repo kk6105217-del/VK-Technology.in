@@ -149,6 +149,7 @@ const routeBindings = [
     ['/staff', staff_js_1.staffRouter],
     ['/inventory', inventory_js_1.inventoryRouter],
     ['/custom-3d-printing', custom3dPrinting_js_1.custom3dPrintingRouter],
+    ['/custom-printing', custom3dPrinting_js_1.custom3dPrintingRouter],
 ];
 routeBindings.forEach(([prefix, router]) => {
     app.use(`/api${prefix}`, router);

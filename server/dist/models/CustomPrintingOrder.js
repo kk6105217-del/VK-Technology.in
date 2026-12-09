@@ -87,6 +87,18 @@ const CustomPrintingOrderSchema = new mongoose_1.Schema({
         index: true
     },
     adminNotes: { type: String },
+    idempotencyKey: { type: String, unique: true, sparse: true, index: true },
+    customerAddress: { type: mongoose_1.Schema.Types.Mixed, default: null },
+    whatsappNotificationStatus: {
+        type: String,
+        enum: ['PENDING', 'SENT', 'FAILED'],
+        default: 'PENDING',
+        index: true
+    },
+    whatsappMessageId: { type: String, default: null },
+    whatsappNotificationError: { type: String, default: null },
+    whatsappNotificationSentAt: { type: Date, default: null },
+    whatsappRetryCount: { type: Number, default: 0 },
     internalCostEstimate: {
         filamentCost: Number,
         electricityCost: Number,

@@ -49,6 +49,13 @@ export interface ICustomPrintingOrder extends Document {
   paymentStatus: string;
   orderStatus: CustomPrintOrderStatus;
   adminNotes?: string;
+  idempotencyKey?: string | null;
+  customerAddress?: Record<string, any> | null;
+  whatsappNotificationStatus: 'PENDING' | 'SENT' | 'FAILED';
+  whatsappMessageId?: string | null;
+  whatsappNotificationError?: string | null;
+  whatsappNotificationSentAt?: Date | null;
+  whatsappRetryCount: number;
   internalCostEstimate?: {
     filamentCost: number;
     electricityCost: number;
@@ -118,6 +125,18 @@ const CustomPrintingOrderSchema = new Schema<ICustomPrintingOrder>(
       index: true
     },
     adminNotes: { type: String },
+    idempotencyKey: { type: String, unique: true, sparse: true, index: true },
+    customerAddress: { type: Schema.Types.Mixed, default: null },
+    whatsappNotificationStatus: {
+      type: String,
+      enum: ['PENDING', 'SENT', 'FAILED'],
+      default: 'PENDING',
+      index: true
+    },
+    whatsappMessageId: { type: String, default: null },
+    whatsappNotificationError: { type: String, default: null },
+    whatsappNotificationSentAt: { type: Date, default: null },
+    whatsappRetryCount: { type: Number, default: 0 },
     internalCostEstimate: {
       filamentCost: Number,
       electricityCost: Number,

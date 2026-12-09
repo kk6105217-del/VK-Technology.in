@@ -8,6 +8,8 @@ import {
   calculateCustomPrintPricing,
   calculateUnifiedOrderBilling
 } from '../src/services/billing.js';
+import { config } from '../src/config.js';
+import { buildCustomPrintOwnerWhatsAppText } from '../src/services/notifications.js';
 
 /** Builds a valid closed Binary STL rectangular prism of (dx × dy × dz) mm with outward normals */
 function createBinaryBoxStlBuffer(dx: number, dy: number, dz: number): Buffer {
@@ -542,5 +544,189 @@ describe('VK Technology Custom 3D Printing & Cart Billing Fix Suite', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     expect(auditCheck.status).toBe(200);
     expect(auditCheck.body.auditLogs.some((l: any) => l.action === 'CUSTOM_3D_PRINT_SETTINGS_UPDATE')).toBe(true);
+
+    // Restore ₹10/g before subsequent direct order confirmation test
+    await request(app)
+      .put('/api/custom-3d-printing/admin/settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ratePerGram: 10 });
+  });
+
+  it('Handles uppercase ASCII STL, trailing-padded Binary STL, >50MB rejection, chunked STL assembly, Confirm Order idempotency & resilient Owner WhatsApp notification', async () => {
+    const guestId = `guest_3dp_direct_${Date.now()}`;
+
+    // 1. Disguised HTML renamed to .stl must fail 400
+    const htmlReject = await request(app)
+      .post('/api/custom-printing/upload')
+      .set('x-guest-id', guestId)
+      .attach('stlFile', Buffer.from('<html><body>not an stl</body></html>', 'utf8'), 'page.stl');
+    expect(htmlReject.status).toBe(400);
+
+    // 2. Oversized upload > 50 MB completion must fail 413
+    const hugeReject = await request(app)
+      .post('/api/custom-printing/upload-complete')
+      .set('x-guest-id', guestId)
+      .send({
+        uploadId: 'huge_test_1',
+        totalChunks: 22,
+        originalFileName: 'giant.stl',
+        totalSize: 55 * 1024 * 1024
+      });
+    expect(hugeReject.status).toBe(413);
+
+    // 3. Uppercase ASCII STL upload via /api/custom-printing/upload
+    const upperAscii = Buffer.from(createAsciiStlBuffer(12).toString('utf8').toUpperCase(), 'utf8');
+    const upUpper = await request(app)
+      .post('/api/custom-printing/upload')
+      .set('x-guest-id', guestId)
+      .attach('stlFile', upperAscii, 'UPPERCASE_MODEL.STL');
+    expect(upUpper.status).toBe(201);
+    expect(upUpper.body.success).toBe(true);
+    expect(upUpper.body.fileId).toBeDefined();
+    expect(upUpper.body.dimensions.xMm).toBe(12);
+
+    // 4. Binary STL with trailing padding bytes via Chunked Upload (/upload-chunk + /upload-complete)
+    const boxBuf = createBinaryBoxStlBuffer(18, 18, 18);
+    const paddedBinary = Buffer.concat([boxBuf, Buffer.alloc(64, 0)]);
+    const half = Math.floor(paddedBinary.length / 2);
+    const chunkUploadId = `chunk_${Date.now()}`;
+
+    const c1 = await request(app)
+      .post('/api/custom-printing/upload-chunk')
+      .set('x-guest-id', guestId)
+      .field('uploadId', chunkUploadId)
+      .field('chunkIndex', '0')
+      .field('totalChunks', '2')
+      .field('originalFileName', 'motor_mount.stl')
+      .attach('chunk', paddedBinary.subarray(0, half), 'motor_mount.stl');
+    expect(c1.status).toBe(200);
+
+    const c2 = await request(app)
+      .post('/api/custom-printing/upload-chunk')
+      .set('x-guest-id', guestId)
+      .field('uploadId', chunkUploadId)
+      .field('chunkIndex', '1')
+      .field('totalChunks', '2')
+      .field('originalFileName', 'motor_mount.stl')
+      .attach('chunk', paddedBinary.subarray(half), 'motor_mount.stl');
+    expect(c2.status).toBe(200);
+
+    const assembled = await request(app)
+      .post('/api/custom-printing/upload-complete')
+      .set('x-guest-id', guestId)
+      .send({
+        uploadId: chunkUploadId,
+        totalChunks: 2,
+        originalFileName: 'motor_mount.stl',
+        totalSize: paddedBinary.length,
+        infill: 25,
+        layerHeight: 0.2,
+        printQuality: 'Standard',
+        quantity: 2
+      });
+    expect(assembled.status).toBe(201);
+    expect(assembled.body.format).toBe('binary');
+    expect(assembled.body.dimensions.xMm).toBe(18);
+
+    const uploadedFileId = assembled.body.fileId;
+    const expectedSub = assembled.body.quotation.printingSubtotal;
+    const expectedShip = expectedSub >= 999 ? 0 : 60;
+
+    // 5. Direct "CONFIRM 3D PRINTING ORDER" when Meta credentials are unset -> saves order cleanly with FAILED WA status
+    const idemKey = `idem_direct_${Date.now()}`;
+    const confirmRes = await request(app)
+      .post('/api/custom-printing/confirm-order')
+      .set('x-guest-id', guestId)
+      .send({
+        fileId: uploadedFileId,
+        material: 'PLA',
+        infill: 25,
+        layerHeight: 0.2,
+        printQuality: 'Standard',
+        quantity: 2,
+        customerName: 'Ramesh Maker',
+        customerPhone: '9876543210',
+        customerEmail: 'ramesh@example.com',
+        shippingAddress: { summary: 'Hyderabad, 500001' },
+        idempotencyKey: idemKey
+      });
+
+    expect(confirmRes.status).toBe(201);
+    expect(confirmRes.body.success).toBe(true);
+    expect(confirmRes.body.message).toBe('YOUR CUSTOM 3D PRINTING ORDER HAS BEEN RECEIVED!');
+    expect(confirmRes.body.order.orderStatus).toBe('Pending');
+    expect(confirmRes.body.order.printingSubtotal).toBe(expectedSub);
+    expect(confirmRes.body.order.shippingCharge).toBe(expectedShip);
+    expect(confirmRes.body.order.finalTotal).toBe(roundCurrency(expectedSub + expectedShip));
+    expect(confirmRes.body.order.whatsappNotificationStatus).toBe('FAILED');
+
+    const confirmedOrderId = confirmRes.body.order.orderId;
+
+    // 6. Duplicate submission with same idempotencyKey must prevent duplicate order creation
+    const dupRes = await request(app)
+      .post('/api/custom-printing/confirm-order')
+      .set('x-guest-id', guestId)
+      .send({
+        fileId: uploadedFileId,
+        material: 'PLA',
+        infill: 25,
+        layerHeight: 0.2,
+        printQuality: 'Standard',
+        quantity: 2,
+        customerName: 'Ramesh Maker',
+        customerPhone: '9876543210',
+        idempotencyKey: idemKey
+      });
+    expect(dupRes.status).toBe(200);
+    expect(dupRes.body.duplicatePrevented).toBe(true);
+    expect(dupRes.body.order.orderId).toBe(confirmedOrderId);
+
+    // 7. Verify exact Owner WhatsApp message template formatting & retry via mocked Meta Cloud API
+    const previewMsg = buildCustomPrintOwnerWhatsAppText(confirmRes.body.order);
+    expect(previewMsg).toContain('NEW CUSTOM 3D PRINTING ORDER – VK TECHNOLOGY');
+    expect(previewMsg).toContain(`Order ID: ${confirmedOrderId}`);
+    expect(previewMsg).toContain('STL File: motor_mount.stl');
+    expect(previewMsg).toContain('Printing Rate: ₹10/gram');
+
+    const prevToken = config.whatsappAccessToken;
+    const prevPhoneId = config.whatsappPhoneNumberId;
+    const prevFetch = global.fetch;
+    try {
+      config.whatsappAccessToken = 'test_wa_cloud_token';
+      config.whatsappPhoneNumberId = '1234567890';
+      const capturedBodies: any[] = [];
+
+      global.fetch = (async (_url: any, init: any) => {
+        capturedBodies.push(JSON.parse(init?.body || '{}'));
+        return new Response(JSON.stringify({ messages: [{ id: 'wamid.test_owner_3d_001' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }) as any;
+
+      const retryRes = await request(app)
+        .post(`/api/custom-3d-printing/admin/orders/${confirmedOrderId}/retry-whatsapp`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ force: true });
+
+      expect(retryRes.status).toBe(200);
+      expect(retryRes.body.success).toBe(true);
+      expect(retryRes.body.whatsappNotification.status).toBe('SENT');
+      expect(retryRes.body.whatsappNotification.messageId).toBe('wamid.test_owner_3d_001');
+      expect(capturedBodies[0].to).toBe('918555997052');
+
+      // Admin Dashboard lists updated WhatsApp status SENT + message ID
+      const adminOrdersAfter = await request(app)
+        .get('/api/custom-3d-printing/admin/orders')
+        .set('Authorization', `Bearer ${adminToken}`);
+      const updatedOrder = adminOrdersAfter.body.orders.find((o: any) => o.orderId === confirmedOrderId);
+      expect(updatedOrder).toBeDefined();
+      expect(updatedOrder.whatsappNotificationStatus).toBe('SENT');
+      expect(updatedOrder.whatsappMessageId).toBe('wamid.test_owner_3d_001');
+    } finally {
+      config.whatsappAccessToken = prevToken;
+      config.whatsappPhoneNumberId = prevPhoneId;
+      global.fetch = prevFetch;
+    }
   });
 });

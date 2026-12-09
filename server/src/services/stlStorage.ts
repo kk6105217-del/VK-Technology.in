@@ -45,7 +45,7 @@ export function sanitizeStlFilename(originalName: string): string {
 
 /**
  * Stores uploaded STL binary outside public static directories and outside ordinary MongoDB documents.
- * Uses MongoDB GridFS (`stl_files` bucket) when connected + private disk cache fallback.
+ * Uses persistent MongoDB GridFS (`stl_files` bucket) when connected + private disk cache fallback.
  */
 export async function storeStlFileSecurely(params: {
   buffer: Buffer;
@@ -61,7 +61,7 @@ export async function storeStlFileSecurely(params: {
   let diskPath: string | null = null;
   let gridfsId: string | null = null;
 
-  // 1. Write to private non-public storage directory
+  // 1. Write to private local disk cache (fast reads on dedicated Node hosts)
   try {
     const dir = getPrivateStlDir();
     const targetPath = path.join(dir, `${fileId}.stl`);
@@ -71,9 +71,12 @@ export async function storeStlFileSecurely(params: {
     console.warn('[STLStorage] Disk write note:', err.message);
   }
 
-  // 2. Store large binary safely in MongoDB GridFS bucket (never embedded inside CustomPrintingOrder docs)
+  // 2. Persist STL binary in MongoDB GridFS bucket (`stl_files`), preserving complete dimensions metadata
   if (isMongoConnected() && mongoose.connection.db) {
     try {
+      const filesCol = mongoose.connection.db.collection('stl_files.files');
+      await filesCol.createIndex({ 'metadata.fileId': 1 }).catch(() => {});
+
       const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, {
         bucketName: 'stl_files'
       });
@@ -86,6 +89,7 @@ export async function storeStlFileSecurely(params: {
             originalFileName: sanitizedFileName,
             userId: params.userId || null,
             guestId: params.guestId || null,
+            dimensions: params.dimensions,
             sha256Hash
           }
         });
@@ -132,6 +136,85 @@ export async function storeStlFileSecurely(params: {
   };
 }
 
+// Persistent Chunk Upload Staging (supports up to 50 MB across Vercel 4.5 MB serverless limit)
+export async function storeStlUploadChunk(params: {
+  uploadId: string;
+  chunkIndex: number;
+  totalChunks: number;
+  chunkBuffer: Buffer;
+}): Promise<void> {
+  const safeId = params.uploadId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) throw new Error('Invalid uploadId');
+
+  // Local chunk staging directory
+  try {
+    const chunkDir = path.join(getPrivateStlDir(), 'chunks', safeId);
+    if (!fs.existsSync(chunkDir)) fs.mkdirSync(chunkDir, { recursive: true });
+    fs.writeFileSync(path.join(chunkDir, `${params.chunkIndex}.part`), params.chunkBuffer);
+  } catch {}
+
+  // MongoDB persistent chunk staging (cross-container safe on Vercel)
+  if (isMongoConnected() && mongoose.connection.db) {
+    const chunksCol = mongoose.connection.db.collection('stl_upload_chunks');
+    await chunksCol.createIndex({ uploadId: 1, chunkIndex: 1 }, { unique: true }).catch(() => {});
+    await chunksCol.createIndex({ createdAt: 1 }, { expireAfterSeconds: 3600 }).catch(() => {});
+    await chunksCol.updateOne(
+      { uploadId: safeId, chunkIndex: params.chunkIndex },
+      {
+        $set: {
+          uploadId: safeId,
+          chunkIndex: params.chunkIndex,
+          totalChunks: params.totalChunks,
+          data: params.chunkBuffer,
+          createdAt: new Date()
+        }
+      },
+      { upsert: true }
+    );
+  }
+}
+
+export async function assembleStlUploadChunks(uploadId: string, totalChunks: number): Promise<Buffer> {
+  const safeId = uploadId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) throw new Error('Invalid uploadId');
+
+  // Prefer MongoDB chunks if connected (handles Vercel multi-container requests)
+  if (isMongoConnected() && mongoose.connection.db) {
+    const chunksCol = mongoose.connection.db.collection('stl_upload_chunks');
+    const docs = await chunksCol
+      .find({ uploadId: safeId })
+      .sort({ chunkIndex: 1 })
+      .toArray();
+
+    if (docs.length === totalChunks) {
+      const buffers = docs.map((d: any) =>
+        Buffer.isBuffer(d.data) ? d.data : Buffer.from(d.data.buffer || d.data)
+      );
+      await chunksCol.deleteMany({ uploadId: safeId }).catch(() => {});
+      try {
+        const chunkDir = path.join(getPrivateStlDir(), 'chunks', safeId);
+        if (fs.existsSync(chunkDir)) fs.rmSync(chunkDir, { recursive: true, force: true });
+      } catch {}
+      return Buffer.concat(buffers);
+    }
+  }
+
+  // Fallback to local disk chunks
+  const chunkDir = path.join(getPrivateStlDir(), 'chunks', safeId);
+  const parts: Buffer[] = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const p = path.join(chunkDir, `${i}.part`);
+    if (!fs.existsSync(p)) {
+      throw new Error(`Missing upload chunk ${i + 1} of ${totalChunks}. Please retry upload.`);
+    }
+    parts.push(fs.readFileSync(p));
+  }
+  try {
+    fs.rmSync(chunkDir, { recursive: true, force: true });
+  } catch {}
+  return Buffer.concat(parts);
+}
+
 export async function getStlMetadata(fileId: string): Promise<StoredStlRecord | null> {
   try {
     const row = db.prepare('SELECT * FROM stl_files WHERE file_id = ?').get(fileId) as any;
@@ -153,7 +236,7 @@ export async function getStlMetadata(fileId: string): Promise<StoredStlRecord | 
     }
   } catch {}
 
-  // Fallback lookup in GridFS files collection if serverless cold start lost SQLite /tmp metadata
+  // Persistent GridFS lookup across Vercel serverless restarts / cold starts
   if (isMongoConnected() && mongoose.connection.db) {
     try {
       const filesCol = mongoose.connection.db.collection('stl_files.files');
@@ -188,7 +271,7 @@ export async function readStlBuffer(fileId: string): Promise<Buffer | null> {
     }
   } catch {}
 
-  // 2. Fallback to GridFS when running across serverless containers
+  // 2. Fallback to persistent GridFS across serverless containers
   if (isMongoConnected() && mongoose.connection.db && meta?.gridfsId) {
     try {
       const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, {

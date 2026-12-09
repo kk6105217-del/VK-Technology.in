@@ -1694,45 +1694,135 @@ export const api = {
           printingSubtotal: number;
           minimumOrderCharge: number;
         };
-      }>((resolve, reject) => {
-        const formData = new FormData();
-        formData.append('stlFile', file);
-        formData.append('material', 'PLA');
-        formData.append('infill', String(config.infill));
-        formData.append('layerHeight', String(config.layerHeight));
-        formData.append('printQuality', config.printQuality);
-        formData.append('quantity', String(config.quantity));
+      }>(async (resolve, reject) => {
+        try {
+          const CHUNK_THRESHOLD = 2.5 * 1024 * 1024;
+          const CHUNK_SIZE = 2.2 * 1024 * 1024;
+          const token = getAuthToken();
+          const guestId = getGuestId();
 
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${API_BASE}/custom-3d-printing/upload-stl`);
+          // For STL files > 2.5 MB (up to 50 MB), use persistent chunked upload so Vercel 4.5 MB edge cap never blocks uploads
+          if (file.size > CHUNK_THRESHOLD) {
+            const uploadId = `stlup_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+            const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
 
-        const token = getAuthToken();
-        const guestId = getGuestId();
-        if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        xhr.setRequestHeader('x-guest-id', guestId);
+            for (let idx = 0; idx < totalChunks; idx++) {
+              const start = idx * CHUNK_SIZE;
+              const end = Math.min(file.size, start + CHUNK_SIZE);
+              const blobPart = file.slice(start, end);
 
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && onProgress) {
-            onProgress(Math.round((ev.loaded / ev.total) * 100));
-          }
-        };
+              const chunkForm = new FormData();
+              chunkForm.append('uploadId', uploadId);
+              chunkForm.append('chunkIndex', String(idx));
+              chunkForm.append('totalChunks', String(totalChunks));
+              chunkForm.append('originalFileName', file.name);
+              chunkForm.append('chunk', blobPart, file.name);
 
-        xhr.onload = () => {
-          try {
-            const parsed = JSON.parse(xhr.responseText || '{}');
-            if (xhr.status >= 200 && xhr.status < 300) {
-              if (onProgress) onProgress(100);
-              resolve(parsed);
-            } else {
-              reject(new Error(parsed?.error || `STL upload failed (${xhr.status})`));
+              const headers: Record<string, string> = { 'x-guest-id': guestId };
+              if (token) headers['Authorization'] = `Bearer ${token}`;
+
+              const chunkResp = await fetch(`${API_BASE}/custom-printing/upload-chunk`, {
+                method: 'POST',
+                headers,
+                body: chunkForm
+              });
+              const chunkJson = await chunkResp.json().catch(() => ({}));
+              if (!chunkResp.ok) {
+                throw new Error(chunkJson?.error || `Chunk ${idx + 1} upload failed (${chunkResp.status})`);
+              }
+              if (onProgress) {
+                onProgress(Math.min(92, Math.round(((idx + 1) / totalChunks) * 90)));
+              }
             }
-          } catch {
-            reject(new Error(`STL upload failed (${xhr.status})`));
-          }
-        };
 
-        xhr.onerror = () => reject(new Error('Network error while uploading STL file.'));
-        xhr.send(formData);
+            const completeRes = await request<any>('/custom-printing/upload-complete', {
+              method: 'POST',
+              body: JSON.stringify({
+                uploadId,
+                totalChunks,
+                originalFileName: file.name,
+                totalSize: file.size,
+                material: 'PLA',
+                infill: config.infill,
+                layerHeight: config.layerHeight,
+                printQuality: config.printQuality,
+                quantity: config.quantity
+              })
+            });
+            if (onProgress) onProgress(100);
+            resolve(completeRes);
+            return;
+          }
+
+          // Standard single-request multipart upload for <= 2.5 MB STL files
+          const formData = new FormData();
+          formData.append('stlFile', file);
+          formData.append('material', 'PLA');
+          formData.append('infill', String(config.infill));
+          formData.append('layerHeight', String(config.layerHeight));
+          formData.append('printQuality', config.printQuality);
+          formData.append('quantity', String(config.quantity));
+
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `${API_BASE}/custom-printing/upload`);
+          if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+          xhr.setRequestHeader('x-guest-id', guestId);
+
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && onProgress) {
+              onProgress(Math.round((ev.loaded / ev.total) * 100));
+            }
+          };
+
+          xhr.onload = () => {
+            try {
+              const parsed = JSON.parse(xhr.responseText || '{}');
+              if (xhr.status >= 200 && xhr.status < 300) {
+                if (onProgress) onProgress(100);
+                resolve(parsed);
+              } else {
+                reject(new Error(parsed?.error || `STL upload failed (${xhr.status})`));
+              }
+            } catch {
+              reject(new Error(`STL upload failed (${xhr.status})`));
+            }
+          };
+
+          xhr.onerror = () => reject(new Error('Network error while uploading STL file.'));
+          xhr.send(formData);
+        } catch (err: any) {
+          reject(new Error(err?.message || 'STL upload failed.'));
+        }
+      }),
+
+    confirmOrder: async (payload: {
+      fileId: string;
+      material?: 'PLA';
+      infill: number;
+      layerHeight: number;
+      printQuality: string;
+      quantity: number;
+      customerName: string;
+      customerPhone: string;
+      customerEmail?: string;
+      shippingAddress?: any;
+      notes?: string;
+      idempotencyKey?: string;
+    }) =>
+      request<{
+        success: boolean;
+        duplicatePrevented?: boolean;
+        message: string;
+        order: CustomPrintingOrderRecord;
+        whatsappNotification?: {
+          status: 'PENDING' | 'SENT' | 'FAILED';
+          messageId?: string | null;
+          error?: string | null;
+          directWhatsAppUrl?: string;
+        };
+      }>('/custom-printing/confirm-order', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, material: 'PLA' })
       }),
 
     quote: async (payload: {
@@ -1839,6 +1929,20 @@ export const api = {
           body: JSON.stringify({ adminNotes })
         }
       ),
+
+    adminRetryWhatsApp: async (orderId: string) =>
+      request<{
+        success: boolean;
+        whatsappNotification: {
+          status: 'PENDING' | 'SENT' | 'FAILED';
+          messageId?: string | null;
+          error?: string | null;
+          directWhatsAppUrl?: string;
+        };
+      }>(`/custom-3d-printing/admin/orders/${encodeURIComponent(orderId)}/retry-whatsapp`, {
+        method: 'POST',
+        body: JSON.stringify({ force: true })
+      }),
 
     adminGetSettings: async () =>
       request<{

@@ -150,6 +150,7 @@ const routeBindings = [
   ['/staff', staffRouter],
   ['/inventory', inventoryRouter],
   ['/custom-3d-printing', custom3dPrintingRouter],
+  ['/custom-printing', custom3dPrintingRouter],
 ] as const;
 
 routeBindings.forEach(([prefix, router]) => {
