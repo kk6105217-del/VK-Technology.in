@@ -16,13 +16,23 @@ async function syncProductToMongo(prod) {
     if (!(0, database_js_2.isMongoConnected)() || !prod)
         return;
     try {
+        let resolvedCatSlug = prod.category_slug;
+        if (!resolvedCatSlug && prod.category_id) {
+            try {
+                const cat = database_js_1.db.prepare('SELECT slug FROM categories WHERE id = ?').get(prod.category_id);
+                if (cat?.slug)
+                    resolvedCatSlug = cat.slug;
+            }
+            catch { }
+        }
         const mongoData = {
             id: Number(prod.id),
             name: prod.name,
             slug: prod.slug,
             sku: prod.sku,
             category_id: prod.category_id ? Number(prod.category_id) : undefined,
-            category_slug: prod.category_slug || 'diy-electronics',
+            category_slug: resolvedCatSlug || 'diy-electronics',
+            subcategory: prod.subcategory || undefined,
             brand: prod.brand || 'VK Technology',
             description: prod.description || prod.name,
             short_description: prod.short_description || undefined,
@@ -31,7 +41,11 @@ async function syncProductToMongo(prod) {
             discounted_price: (prod.discounted_price !== null && prod.discounted_price !== undefined) ? Number(prod.discounted_price) : undefined,
             stock_quantity: Number(prod.stock_quantity || 0),
             specifications: prod.specifications || {},
+            features: Array.isArray(prod.features) ? prod.features : [],
+            package_contents: Array.isArray(prod.package_contents) ? prod.package_contents : [],
             compatibility: prod.compatibility || 'Arduino IDE, PlatformIO, ESP-IDF, Raspberry Pi OS',
+            shipping_weight_grams: prod.shipping_weight_grams ? Number(prod.shipping_weight_grams) : 250,
+            estimated_dispatch_days: prod.estimated_dispatch_days ? Number(prod.estimated_dispatch_days) : 1,
             is_featured: !!prod.is_featured,
             is_active: !!prod.is_active,
             deleted_at: prod.deleted_at ? new Date(prod.deleted_at) : null,
@@ -192,27 +206,32 @@ async function syncFromMongoMaster() {
         return;
     try {
         const mongoProducts = await Product_js_1.Product.find({}).lean();
-        if (!mongoProducts || mongoProducts.length === 0)
+        if (!mongoProducts)
             return;
-        // 1. Delete SQLite products that are not present in Mongo
-        const mongoIds = new Set(mongoProducts.map((p) => p.id));
-        const mongoSkus = new Set(mongoProducts.map((p) => p.sku));
+        // 1. Delete SQLite products that are not present in Mongo (matching by numeric ID)
+        const mongoIds = new Set(mongoProducts
+            .map((p) => Number(p.id))
+            .filter((id) => !isNaN(id) && id > 0));
         const sqliteProducts = database_js_1.db.prepare('SELECT id, sku FROM products').all();
         const delImg = database_js_1.db.prepare('DELETE FROM product_images WHERE product_id = ?');
         const delProd = database_js_1.db.prepare('DELETE FROM products WHERE id = ?');
         for (const sp of sqliteProducts) {
-            if (!mongoIds.has(sp.id) && !mongoSkus.has(sp.sku)) {
+            if (!mongoIds.has(Number(sp.id))) {
                 delImg.run(sp.id);
                 delProd.run(sp.id);
             }
         }
+        if (mongoProducts.length === 0)
+            return;
         // 2. Upsert each Mongo product into SQLite
+        const findCatBySlug = database_js_1.db.prepare('SELECT id FROM categories WHERE slug = ?');
         const upsertStmt = database_js_1.db.prepare(`
       INSERT INTO products (
         id, slug, name, sku, category_id, subcategory, brand, description, short_description,
-        regular_price, discounted_price, stock_quantity, min_stock_alert, specifications_json,
-        features_json, package_contents_json, is_active, is_featured, deleted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        regular_price, discounted_price, stock_quantity, specifications_json,
+        features_json, compatibility, package_contents_json, shipping_weight_grams,
+        estimated_dispatch_days, is_active, is_featured, rating_avg, rating_count, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         slug = excluded.slug,
         name = excluded.name,
@@ -225,28 +244,38 @@ async function syncFromMongoMaster() {
         regular_price = excluded.regular_price,
         discounted_price = excluded.discounted_price,
         stock_quantity = excluded.stock_quantity,
-        min_stock_alert = excluded.min_stock_alert,
         specifications_json = excluded.specifications_json,
         features_json = excluded.features_json,
+        compatibility = excluded.compatibility,
         package_contents_json = excluded.package_contents_json,
+        shipping_weight_grams = excluded.shipping_weight_grams,
+        estimated_dispatch_days = excluded.estimated_dispatch_days,
         is_active = excluded.is_active,
         is_featured = excluded.is_featured,
+        rating_avg = excluded.rating_avg,
+        rating_count = excluded.rating_count,
         deleted_at = excluded.deleted_at
     `);
         const insertImg = database_js_1.db.prepare('INSERT INTO product_images (product_id, image_url, sort_order, is_primary) VALUES (?, ?, ?, ?)');
         for (const p of mongoProducts) {
-            upsertStmt.run(p.id, p.slug, p.name, p.sku, p.category_id || 1, p.subcategory || '', p.brand || 'VK Technology', p.description || '', p.short_description || '', p.price || 0, p.discounted_price || p.price || 0, p.stock_quantity || 0, p.min_stock_alert || 5, JSON.stringify(p.specifications || {}), JSON.stringify(p.features || []), JSON.stringify(p.package_contents || []), p.is_active ? 1 : 0, p.is_featured ? 1 : 0, p.deleted_at ? new Date(p.deleted_at).toISOString() : null);
-            delImg.run(p.id);
+            const numericId = Number(p.id);
+            if (isNaN(numericId) || numericId <= 0)
+                continue;
+            const localCat = p.category_slug ? findCatBySlug.get(p.category_slug) : undefined;
+            const categoryId = localCat?.id || p.category_id || 1;
+            const discPrice = (p.discounted_price !== undefined && p.discounted_price !== null) ? Number(p.discounted_price) : null;
+            upsertStmt.run(numericId, p.slug, p.name, p.sku, categoryId, p.subcategory || '', p.brand || 'VK Technology', p.description || '', p.short_description || '', Number(p.price || 0), discPrice, Number(p.stock_quantity || 0), JSON.stringify(p.specifications || {}), JSON.stringify(p.features || []), p.compatibility || 'Arduino IDE, PlatformIO, ESP-IDF, Raspberry Pi OS', JSON.stringify(p.package_contents || []), Number(p.shipping_weight_grams || 250), Number(p.estimated_dispatch_days || 1), p.is_active ? 1 : 0, p.is_featured ? 1 : 0, Number(p.average_rating || 4.8), Number(p.ratings_count || 1), p.deleted_at ? new Date(p.deleted_at).toISOString() : null);
+            delImg.run(numericId);
             const images = Array.isArray(p.images) ? p.images : [];
             if (images.length > 0) {
                 images.forEach((img, idx) => {
                     const url = typeof img === 'string' ? img : img.url;
                     if (url)
-                        insertImg.run(p.id, url, idx, idx === 0 ? 1 : 0);
+                        insertImg.run(numericId, url, idx, idx === 0 ? 1 : 0);
                 });
             }
             else if (p.image_url) {
-                insertImg.run(p.id, p.image_url, 0, 1);
+                insertImg.run(numericId, p.image_url, 0, 1);
             }
         }
         console.log(`[MongoSyncMaster] Successfully synchronized ${mongoProducts.length} products from MongoDB master into local cache.`);

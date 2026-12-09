@@ -67,7 +67,7 @@ export const BannerSlider: React.FC = () => {
       </div>
 
       {/* Slide Content */}
-      <div className="relative z-10 max-w-[1500px] mx-auto px-4 sm:px-8 py-10 sm:py-16 w-full">
+      <div className="relative z-10 max-w-[1500px] mx-auto px-4 sm:px-8 pt-10 pb-20 sm:pt-14 sm:pb-24 lg:pt-16 lg:pb-28 w-full">
         <div className="max-w-2xl">
           <div className="inline-flex items-center space-x-2 bg-amber-400/20 border border-amber-400/40 text-amber-300 px-3 py-1 rounded-full text-xs font-semibold mb-4 backdrop-blur-sm">
             <Sparkles size={14} className="text-amber-400" />

@@ -71,7 +71,7 @@ export const HomePage: React.FC = () => {
   const roboticsDroneProducts = safeProducts.filter(p => p.category_slug === 'robotics-kits' || p.category_slug === 'drone-components').slice(0, 5);
   const newArrivals = [...safeProducts].sort((a, b) => b.id - a.id).slice(0, 5);
   const specialOffers = safeProducts.filter(p => p.discounted_price && p.discounted_price < p.regular_price).slice(0, 5);
-  const recommendedProducts = safeProducts.slice(0, 5);
+  const recommendedProducts = safeProducts.slice(0, 10);
 
   const handleNewsletterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +86,7 @@ export const HomePage: React.FC = () => {
       {/* Hero Banner Slider */}
       <BannerSlider />
 
-      <div className="max-w-[1500px] mx-auto px-2 sm:px-4 -mt-16 sm:-mt-24 lg:-mt-32 relative z-20 space-y-6">
+      <div className="max-w-[1500px] mx-auto px-2 sm:px-4 -mt-8 sm:-mt-12 lg:-mt-16 relative z-20 space-y-6">
         {/* Section 1: Shop by Category (Amazon 4-card grid overlay) */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Card 1: Arduino & Microcontrollers */}
@@ -269,7 +269,7 @@ export const HomePage: React.FC = () => {
                   {cat.name}
                 </span>
                 <span className="text-[10px] text-gray-500 mt-0.5">
-                  {cat.product_count || 5}+ products
+                  {cat.product_count !== undefined ? `${cat.product_count} products` : 'Explore kits'}
                 </span>
               </Link>
             ))}
@@ -277,154 +277,170 @@ export const HomePage: React.FC = () => {
         </section>
 
         {/* Section 2: Best-Selling Products */}
-        <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
-            <div className="flex items-center space-x-2">
-              <TrendingUp className="text-amber-500" size={22} />
-              <h2 className="text-lg sm:text-xl font-bold text-gray-900">
-                Best-Selling DIY Products
-              </h2>
+        {bestSellers.length > 0 && (
+          <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
+            <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
+              <div className="flex items-center space-x-2">
+                <TrendingUp className="text-amber-500" size={22} />
+                <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                  Best-Selling DIY Products
+                </h2>
+              </div>
+              <Link to="/products?sort=bestselling" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
+                <span>See more</span>
+                <ArrowRight size={14} className="ml-1" />
+              </Link>
             </div>
-            <Link to="/products?sort=bestselling" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
-              <span>See more</span>
-              <ArrowRight size={14} className="ml-1" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {bestSellers.map((prod) => (
-              <ProductCard key={prod.id} product={prod} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {bestSellers.map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Section 3: Featured DIY Project Kits */}
-        <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
-            <div className="flex items-center space-x-2">
-              <Sparkles className="text-amber-500" size={22} />
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-gray-900">
-                  Featured DIY Project Kits
-                </h2>
-                <p className="text-xs text-gray-500 hidden sm:block">
-                  Complete kits with step-by-step schematics and Arduino/ESP32 code
-                </p>
+        {featuredKits.length > 0 && (
+          <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
+            <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
+              <div className="flex items-center space-x-2">
+                <Sparkles className="text-amber-500" size={22} />
+                <div>
+                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                    Featured DIY Project Kits
+                  </h2>
+                  <p className="text-xs text-gray-500 hidden sm:block">
+                    Complete kits with step-by-step schematics and Arduino/ESP32 code
+                  </p>
+                </div>
               </div>
+              <Link to="/projects" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
+                <span>View all kits</span>
+                <ArrowRight size={14} className="ml-1" />
+              </Link>
             </div>
-            <Link to="/category/student-diy-project-kits" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
-              <span>View all kits</span>
-              <ArrowRight size={14} className="ml-1" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {featuredKits.map((prod) => (
-              <ProductCard key={prod.id} product={prod} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {featuredKits.map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Section 4: Arduino & ESP32 Products */}
-        <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
-            <div className="flex items-center space-x-2">
-              <Cpu className="text-blue-600" size={22} />
-              <h2 className="text-lg sm:text-xl font-bold text-gray-900">
-                Arduino & ESP32 Development Boards
-              </h2>
+        {arduinoEspProducts.length > 0 && (
+          <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
+            <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
+              <div className="flex items-center space-x-2">
+                <Cpu className="text-blue-600" size={22} />
+                <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                  Arduino & ESP32 Development Boards
+                </h2>
+              </div>
+              <Link to="/category/arduino-boards-and-kits" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
+                <span>Browse microcontrollers</span>
+                <ArrowRight size={14} className="ml-1" />
+              </Link>
             </div>
-            <Link to="/category/arduino-boards-and-kits" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
-              <span>Browse microcontrollers</span>
-              <ArrowRight size={14} className="ml-1" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {arduinoEspProducts.map((prod) => (
-              <ProductCard key={prod.id} product={prod} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {arduinoEspProducts.map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Section 5: Sensors and Modules */}
-        <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
-            <div className="flex items-center space-x-2">
-              <h2 className="text-lg sm:text-xl font-bold text-gray-900">
-                Sensors, Transducers & Modules
-              </h2>
+        {sensorProducts.length > 0 && (
+          <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
+            <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
+              <div className="flex items-center space-x-2">
+                <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                  Sensors, Transducers & Modules
+                </h2>
+              </div>
+              <Link to="/category/sensors-and-modules" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
+                <span>View all sensors</span>
+                <ArrowRight size={14} className="ml-1" />
+              </Link>
             </div>
-            <Link to="/category/sensors-and-modules" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
-              <span>View all sensors</span>
-              <ArrowRight size={14} className="ml-1" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {sensorProducts.map((prod) => (
-              <ProductCard key={prod.id} product={prod} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {sensorProducts.map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Section 6: Robotics & Drone Components */}
-        <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
-            <div className="flex items-center space-x-2">
-              <h2 className="text-lg sm:text-xl font-bold text-gray-900">
-                Robotics Chassis & Drone Hardware
-              </h2>
+        {roboticsDroneProducts.length > 0 && (
+          <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">
+            <div className="flex items-center justify-between mb-4 border-b border-gray-200 pb-3">
+              <div className="flex items-center space-x-2">
+                <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                  Robotics Chassis & Drone Hardware
+                </h2>
+              </div>
+              <Link to="/category/robotics-kits" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
+                <span>View robotics & drones</span>
+                <ArrowRight size={14} className="ml-1" />
+              </Link>
             </div>
-            <Link to="/category/robotics-kits" className="text-xs font-bold text-vk-blue hover:underline flex items-center">
-              <span>View robotics & drones</span>
-              <ArrowRight size={14} className="ml-1" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {roboticsDroneProducts.map((prod) => (
-              <ProductCard key={prod.id} product={prod} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {roboticsDroneProducts.map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Section 7: Special Offers & New Arrivals (Two-column card block) */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Special Offers */}
-          <div className="bg-white p-4 sm:p-5 rounded-lg shadow-sm border border-gray-200">
-            <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
-              <h3 className="font-bold text-base text-gray-900">
-                Special Offers & Discounts
-              </h3>
-              <Link to="/products?featured=true" className="text-xs text-vk-blue hover:underline font-semibold">
-                View deals
-              </Link>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {specialOffers.slice(0, 3).map((prod) => (
-                <ProductCard key={prod.id} product={prod} />
-              ))}
-            </div>
-          </div>
+        {(specialOffers.length > 0 || newArrivals.length > 0) && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Special Offers */}
+            {specialOffers.length > 0 && (
+              <div className="bg-white p-4 sm:p-5 rounded-lg shadow-sm border border-gray-200">
+                <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
+                  <h3 className="font-bold text-base text-gray-900">
+                    Special Offers & Discounts
+                  </h3>
+                  <Link to="/products?featured=true" className="text-xs text-vk-blue hover:underline font-semibold">
+                    View deals
+                  </Link>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {specialOffers.slice(0, 3).map((prod) => (
+                    <ProductCard key={prod.id} product={prod} />
+                  ))}
+                </div>
+              </div>
+            )}
 
-          {/* New Arrivals */}
-          <div className="bg-white p-4 sm:p-5 rounded-lg shadow-sm border border-gray-200">
-            <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
-              <h3 className="font-bold text-base text-gray-900">
-                New Arrivals in Tech
-              </h3>
-              <Link to="/products?sort=newest" className="text-xs text-vk-blue hover:underline font-semibold">
-                See all new
-              </Link>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {newArrivals.slice(0, 3).map((prod) => (
-                <ProductCard key={prod.id} product={prod} />
-              ))}
-            </div>
+            {/* New Arrivals */}
+            {newArrivals.length > 0 && (
+              <div className="bg-white p-4 sm:p-5 rounded-lg shadow-sm border border-gray-200">
+                <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
+                  <h3 className="font-bold text-base text-gray-900">
+                    New Arrivals in Tech
+                  </h3>
+                  <Link to="/products?sort=newest" className="text-xs text-vk-blue hover:underline font-semibold">
+                    See all new
+                  </Link>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {newArrivals.slice(0, 3).map((prod) => (
+                    <ProductCard key={prod.id} product={prod} />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
         {/* Section 8: Recommended Products */}
         <section className="bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-gray-200">

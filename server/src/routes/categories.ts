@@ -3,22 +3,37 @@ import { db, recordAuditLog } from '../database.js';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth.js';
 import { eventBroadcaster } from '../services/events.js';
 import { setDynamicCacheControl, setPrivateCacheControl } from '../utils/cache.js';
+import { isMongoConnected } from '../config/database.js';
+import { Product as MongoProduct } from '../models/Product.js';
 
 export const categoriesRouter = Router();
 
 // Public: Get all active categories with dynamic product counts
-categoriesRouter.get('/', (req, res) => {
+categoriesRouter.get('/', async (req, res) => {
   try {
     const syncStatus = eventBroadcaster.getCatalogSyncStatus();
     setDynamicCacheControl(res, syncStatus.catalogVersion, syncStatus.lastUpdated);
 
     const categories = db.prepare(`
       SELECT c.*, 
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS product_count
+        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1 AND p.deleted_at IS NULL) AS product_count
       FROM categories c
       WHERE c.is_active = 1
       ORDER BY c.sort_order ASC, c.name ASC
-    `).all();
+    `).all() as any[];
+
+    if (isMongoConnected()) {
+      try {
+        const activeProducts = await MongoProduct.find({ is_active: true, deleted_at: null })
+          .select('category_id category_slug')
+          .lean();
+        for (const cat of categories) {
+          cat.product_count = activeProducts.filter(
+            (p: any) => p.category_slug === cat.slug || (p.category_id && Number(p.category_id) === Number(cat.id))
+          ).length;
+        }
+      } catch {}
+    }
 
     res.json({ categories });
   } catch (error: any) {
@@ -27,16 +42,29 @@ categoriesRouter.get('/', (req, res) => {
 });
 
 // Admin: Get all categories including inactive
-categoriesRouter.get('/all', authenticateToken, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+categoriesRouter.get('/all', authenticateToken, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
     setPrivateCacheControl(res);
 
     const categories = db.prepare(`
       SELECT c.*, 
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS product_count
+        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.deleted_at IS NULL) AS product_count
       FROM categories c
       ORDER BY c.sort_order ASC, c.name ASC
-    `).all();
+    `).all() as any[];
+
+    if (isMongoConnected()) {
+      try {
+        const nonDeletedProducts = await MongoProduct.find({ deleted_at: null })
+          .select('category_id category_slug')
+          .lean();
+        for (const cat of categories) {
+          cat.product_count = nonDeletedProducts.filter(
+            (p: any) => p.category_slug === cat.slug || (p.category_id && Number(p.category_id) === Number(cat.id))
+          ).length;
+        }
+      } catch {}
+    }
 
     res.json({ categories });
   } catch (error: any) {
@@ -45,14 +73,14 @@ categoriesRouter.get('/all', authenticateToken, requireAdmin, (req: Authenticate
 });
 
 // Public: Get single category by slug
-categoriesRouter.get('/:slug', (req, res) => {
+categoriesRouter.get('/:slug', async (req, res) => {
   try {
     const syncStatus = eventBroadcaster.getCatalogSyncStatus();
     setDynamicCacheControl(res, syncStatus.catalogVersion, syncStatus.lastUpdated);
 
     const category = db.prepare(`
       SELECT c.*, 
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS product_count
+        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1 AND p.deleted_at IS NULL) AS product_count
       FROM categories c
       WHERE c.slug = ?
     `).get(req.params.slug) as any;
@@ -60,6 +88,16 @@ categoriesRouter.get('/:slug', (req, res) => {
     if (!category) {
       res.status(404).json({ error: 'Category not found.' });
       return;
+    }
+
+    if (isMongoConnected()) {
+      try {
+        category.product_count = await MongoProduct.countDocuments({
+          is_active: true,
+          deleted_at: null,
+          $or: [{ category_slug: category.slug }, { category_id: Number(category.id) }]
+        });
+      } catch {}
     }
 
     res.json({ category });

@@ -247,6 +247,18 @@ export interface ProjectComponent {
   notes?: string | null;
 }
 
+export interface ProjectKitProduct {
+  id: number;
+  slug: string;
+  sku: string;
+  name: string;
+  regular_price: number;
+  discounted_price?: number | null;
+  stock_quantity: number;
+  primary_image?: string;
+  category_slug?: string;
+}
+
 export interface Project {
   id: number;
   slug: string;
@@ -265,6 +277,7 @@ export interface Project {
   is_active: number | boolean;
   components?: ProjectComponent[];
   component_count?: number;
+  kit_product?: ProjectKitProduct | null;
   created_at?: string;
   updated_at?: string;
 }

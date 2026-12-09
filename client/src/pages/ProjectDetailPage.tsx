@@ -1,19 +1,26 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import { Project, ProjectComponent } from '../types';
+import { Project, ProjectComponent, Product } from '../types';
 import { useCart } from '../context/CartContext';
 import {
-  Cpu, Clock, Layers, ArrowLeft, ExternalLink, Code, Video,
-  CheckCircle2, ShoppingBag, Truck, ShieldCheck, Zap
+  Clock, Layers, ArrowLeft, ExternalLink, Code, Video,
+  ShoppingBag, Truck, ShieldCheck, ShoppingCart, Check, Zap
 } from 'lucide-react';
+
+const FALLBACK_PROJECT_IMAGE = 'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=800&q=80';
 
 export const ProjectDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
+  const { addToCart } = useCart();
   const [project, setProject] = useState<Project | null>(null);
   const [components, setComponents] = useState<ProjectComponent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [addingKit, setAddingKit] = useState(false);
+  const [kitAdded, setKitAdded] = useState(false);
+  const [qty, setQty] = useState(1);
 
   useEffect(() => {
     if (slug) {
@@ -32,6 +39,57 @@ export const ProjectDetailPage: React.FC = () => {
       setError(err.message || 'Failed to load DIY project details');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const buildKitProductPayload = (): Product | null => {
+    if (!project || !project.kit_product) return null;
+    const kit = project.kit_product;
+    return {
+      id: kit.id,
+      slug: kit.slug,
+      name: kit.name,
+      sku: kit.sku,
+      category_id: 14,
+      category_slug: kit.category_slug || 'student-diy-project-kits',
+      description: project.description,
+      regular_price: kit.regular_price,
+      discounted_price: kit.discounted_price ?? null,
+      stock_quantity: kit.stock_quantity,
+      primary_image: kit.primary_image || project.image_url,
+      is_featured: project.is_featured,
+      is_active: 1,
+      rating_avg: 4.9,
+      rating_count: 15
+    };
+  };
+
+  const handleAddCompleteKit = async () => {
+    const payload = buildKitProductPayload();
+    if (!payload || payload.stock_quantity <= 0 || addingKit) return;
+    try {
+      setAddingKit(true);
+      await addToCart(payload, qty);
+      setKitAdded(true);
+      setTimeout(() => setKitAdded(false), 2500);
+    } catch (err: any) {
+      alert(err.message || 'Failed to add project kit to cart');
+    } finally {
+      setAddingKit(false);
+    }
+  };
+
+  const handleBuyKitNow = async () => {
+    const payload = buildKitProductPayload();
+    if (!payload || payload.stock_quantity <= 0 || addingKit) return;
+    try {
+      setAddingKit(true);
+      await addToCart(payload, qty);
+      navigate('/checkout');
+    } catch (err: any) {
+      alert(err.message || 'Failed to initiate purchase');
+    } finally {
+      setAddingKit(false);
     }
   };
 
@@ -99,6 +157,80 @@ export const ProjectDetailPage: React.FC = () => {
                 {project.description}
               </p>
 
+              {/* Store Product Kit Purchase Box */}
+              {project.kit_product && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 block">
+                        Complete Pre-Tested DIY Kit
+                      </span>
+                      <div className="flex items-baseline space-x-2 mt-0.5">
+                        <span className="text-2xl font-black text-gray-900">
+                          ₹{Number(project.kit_product.discounted_price ?? project.kit_product.regular_price).toLocaleString('en-IN')}
+                        </span>
+                        {project.kit_product.discounted_price && project.kit_product.discounted_price < project.kit_product.regular_price && (
+                          <span className="text-sm text-gray-400 line-through">
+                            ₹{Number(project.kit_product.regular_price).toLocaleString('en-IN')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                      project.kit_product.stock_quantity > 0
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-red-100 text-red-800'
+                    }`}>
+                      {project.kit_product.stock_quantity > 0
+                        ? `In Stock (${project.kit_product.stock_quantity} kits)`
+                        : 'Out of Stock'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Kit quantity"
+                      value={qty}
+                      onChange={(e) => setQty(Number(e.target.value))}
+                      className="px-2.5 py-2 border border-gray-300 bg-white rounded text-xs font-bold"
+                    >
+                      {[1, 2, 3, 5, 10].map((n) => (
+                        <option key={n} value={n}>Qty: {n}</option>
+                      ))}
+                    </select>
+
+                    <button
+                      onClick={handleAddCompleteKit}
+                      disabled={project.kit_product.stock_quantity <= 0 || addingKit}
+                      className={`px-4 py-2 rounded font-bold text-xs flex items-center space-x-1.5 transition shadow-xs ${
+                        kitAdded
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-400 hover:bg-amber-500 text-gray-950'
+                      } disabled:opacity-50`}
+                    >
+                      {kitAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
+                      <span>{kitAdded ? 'Added to Cart!' : addingKit ? 'Adding...' : 'Add Complete Kit to Cart'}</span>
+                    </button>
+
+                    <button
+                      onClick={handleBuyKitNow}
+                      disabled={project.kit_product.stock_quantity <= 0 || addingKit}
+                      className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white font-bold rounded text-xs flex items-center space-x-1.5 transition shadow-xs disabled:opacity-50"
+                    >
+                      <Zap size={14} />
+                      <span>Buy Kit Now</span>
+                    </button>
+
+                    <Link
+                      to={`/product/${project.kit_product.slug}`}
+                      className="text-xs font-bold text-amber-800 hover:underline px-2 py-1"
+                    >
+                      View Product Details →
+                    </Link>
+                  </div>
+                </div>
+              )}
+
               {/* Resource Links */}
               <div className="pt-2 flex flex-wrap gap-3">
                 {project.code_url && (
@@ -131,8 +263,15 @@ export const ProjectDetailPage: React.FC = () => {
             <div className="lg:col-span-6 flex flex-col justify-center">
               <div className="rounded-lg overflow-hidden border border-gray-200 shadow-sm bg-gray-50 max-h-96">
                 <img
-                  src={project.image_url}
+                  src={project.kit_product?.primary_image || project.image_url || FALLBACK_PROJECT_IMAGE}
                   alt={project.title}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const target = e.currentTarget as HTMLImageElement;
+                    if (target.src !== FALLBACK_PROJECT_IMAGE) {
+                      target.src = FALLBACK_PROJECT_IMAGE;
+                    }
+                  }}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -188,6 +327,13 @@ export const ProjectDetailPage: React.FC = () => {
                           className="text-amber-600 font-bold hover:underline"
                         >
                           View In Store & Buy →
+                        </Link>
+                      ) : project.kit_product ? (
+                        <Link
+                          to={`/product/${project.kit_product.slug}`}
+                          className="text-emerald-700 font-semibold hover:underline"
+                        >
+                          Included in Full Kit →
                         </Link>
                       ) : (
                         <span className="text-emerald-700 font-medium">Included in Full Kit</span>

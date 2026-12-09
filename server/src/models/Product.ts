@@ -14,6 +14,7 @@ export interface IProduct extends Document {
   sku: string;
   category_id?: number;
   category_slug: string;
+  subcategory?: string;
   brand: string;
   description: string;
   short_description?: string;
@@ -27,7 +28,11 @@ export interface IProduct extends Document {
   stock_quantity: number;
   min_stock_alert: number;
   specifications: Record<string, string>;
+  features: string[];
+  package_contents: string[];
   compatibility?: string;
+  shipping_weight_grams?: number;
+  estimated_dispatch_days?: number;
   pinout_diagram?: string;
   datasheet_url?: string;
   tags: string[];
@@ -57,6 +62,7 @@ const ProductSchema = new Schema<IProduct>(
     sku: { type: String, required: true, unique: true, uppercase: true, trim: true, index: true },
     category_id: { type: Number, index: true },
     category_slug: { type: String, required: true, index: true },
+    subcategory: { type: String },
     brand: { type: String, default: 'VK Technology', trim: true, index: true },
     description: { type: String, required: true },
     short_description: { type: String },
@@ -70,7 +76,11 @@ const ProductSchema = new Schema<IProduct>(
     stock_quantity: { type: Number, required: true, default: 0, min: 0 },
     min_stock_alert: { type: Number, default: 5 },
     specifications: { type: Schema.Types.Mixed, default: {} },
+    features: { type: [String], default: [] },
+    package_contents: { type: [String], default: [] },
     compatibility: { type: String, default: 'Arduino IDE, PlatformIO, ESP-IDF, Raspberry Pi OS' },
+    shipping_weight_grams: { type: Number, default: 250 },
+    estimated_dispatch_days: { type: Number, default: 1 },
     pinout_diagram: { type: String },
     datasheet_url: { type: String },
     tags: { type: [String], default: [], index: true },

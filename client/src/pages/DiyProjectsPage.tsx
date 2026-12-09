@@ -1,19 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api';
-import { Project } from '../types';
-import { Cpu, Clock, Layers, Search, ArrowRight, Wrench, Sparkles, Filter, Code, CheckCircle2 } from 'lucide-react';
+import { Project, Product } from '../types';
+import { useCart } from '../context/CartContext';
+import { useCatalogSync } from '../hooks/useCatalogSync';
+import { Clock, Layers, Search, ArrowRight, Wrench, Sparkles, Filter, CheckCircle2, ShoppingCart, Check, ShoppingBag } from 'lucide-react';
+
+const FALLBACK_PROJECT_IMAGE = 'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=800&q=80';
 
 export const DiyProjectsPage: React.FC = () => {
+  const { addToCart } = useCart();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedDifficulty, setSelectedDifficulty] = useState('All');
+  const [addingId, setAddingId] = useState<number | null>(null);
+  const [addedIds, setAddedIds] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
     fetchProjects();
   }, [selectedCategory, selectedDifficulty]);
+
+  useCatalogSync(() => {
+    fetchProjects();
+  }, [selectedCategory, selectedDifficulty, search]);
 
   const fetchProjects = async () => {
     try {
@@ -37,6 +48,40 @@ export const DiyProjectsPage: React.FC = () => {
     fetchProjects();
   };
 
+  const handleAddKitToCart = async (project: Project) => {
+    const kit = project.kit_product;
+    if (!kit || kit.stock_quantity <= 0 || addingId === kit.id) return;
+    try {
+      setAddingId(kit.id);
+      const prodPayload: Product = {
+        id: kit.id,
+        slug: kit.slug,
+        name: kit.name,
+        sku: kit.sku,
+        category_id: 14,
+        category_slug: kit.category_slug || 'student-diy-project-kits',
+        description: project.description,
+        regular_price: kit.regular_price,
+        discounted_price: kit.discounted_price ?? null,
+        stock_quantity: kit.stock_quantity,
+        primary_image: kit.primary_image || project.image_url,
+        is_featured: project.is_featured,
+        is_active: 1,
+        rating_avg: 4.9,
+        rating_count: 15
+      };
+      await addToCart(prodPayload, 1);
+      setAddedIds((prev) => ({ ...prev, [kit.id]: true }));
+      setTimeout(() => {
+        setAddedIds((prev) => ({ ...prev, [kit.id]: false }));
+      }, 2000);
+    } catch (err: any) {
+      alert(err.message || 'Failed to add project kit to cart');
+    } finally {
+      setAddingId(null);
+    }
+  };
+
   const categories = [
     'All',
     'IoT & Smart Agriculture',
@@ -47,6 +92,9 @@ export const DiyProjectsPage: React.FC = () => {
     'Home Automation',
     'Embedded Security',
     'Telemetry & IoT',
+    'STEM & Agriculture',
+    'Environmental Monitoring',
+    'DIY & STEM Projects',
     'Power Electronics'
   ];
 
@@ -157,70 +205,134 @@ export const DiyProjectsPage: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {projects.map((project) => (
-              <div
-                key={project.id}
-                className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden flex flex-col hover:shadow-md transition-shadow group"
-              >
-                {/* Project Image */}
-                <div className="relative h-48 bg-gray-100 overflow-hidden">
-                  <img
-                    src={project.image_url}
-                    alt={project.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute top-2 left-2 flex gap-1.5 flex-wrap">
-                    <span className="bg-black/75 backdrop-blur text-white text-[10px] font-bold px-2 py-0.5 rounded">
-                      {project.category}
-                    </span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                      project.difficulty === 'Beginner' ? 'bg-emerald-600 text-white' :
-                      project.difficulty === 'Intermediate' ? 'bg-amber-600 text-white' : 'bg-red-600 text-white'
-                    }`}>
-                      {project.difficulty}
-                    </span>
+            {projects.map((project) => {
+              const kit = project.kit_product;
+              const thumbUrl = kit?.primary_image || project.image_url || FALLBACK_PROJECT_IMAGE;
+              const price = kit ? (kit.discounted_price ?? kit.regular_price) : null;
+              const hasDiscount = !!(kit && kit.discounted_price && kit.discounted_price < kit.regular_price);
+              const isAdded = !!(kit && addedIds[kit.id]);
+              const isOutOfStock = !!(kit && kit.stock_quantity <= 0);
+
+              return (
+                <div
+                  key={project.id}
+                  className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden flex flex-col hover:shadow-md transition-shadow group"
+                >
+                  {/* Project Image */}
+                  <div className="relative h-48 bg-gray-100 overflow-hidden">
+                    <img
+                      src={thumbUrl}
+                      alt={project.title}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget as HTMLImageElement;
+                        if (target.src !== FALLBACK_PROJECT_IMAGE) {
+                          target.src = FALLBACK_PROJECT_IMAGE;
+                        }
+                      }}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute top-2 left-2 flex gap-1.5 flex-wrap">
+                      <span className="bg-black/75 backdrop-blur text-white text-[10px] font-bold px-2 py-0.5 rounded">
+                        {project.category}
+                      </span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        project.difficulty === 'Beginner' ? 'bg-emerald-600 text-white' :
+                        project.difficulty === 'Intermediate' ? 'bg-amber-600 text-white' : 'bg-red-600 text-white'
+                      }`}>
+                        {project.difficulty}
+                      </span>
+                    </div>
+                    {project.is_featured ? (
+                      <span className="absolute top-2 right-2 bg-amber-500 text-gray-950 font-extrabold text-[10px] px-2 py-0.5 rounded shadow">
+                        ★ Featured Kit
+                      </span>
+                    ) : null}
                   </div>
-                  {project.is_featured ? (
-                    <span className="absolute top-2 right-2 bg-amber-500 text-gray-950 font-extrabold text-[10px] px-2 py-0.5 rounded shadow">
-                      ★ Featured Kit
-                    </span>
-                  ) : null}
+
+                  {/* Content */}
+                  <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                    <div className="space-y-1.5">
+                      <h3 className="font-bold text-sm text-gray-900 line-clamp-1 group-hover:text-amber-600 transition-colors">
+                        {project.title}
+                      </h3>
+                      <p className="text-xs text-gray-600 line-clamp-2 leading-relaxed">
+                        {project.short_description || project.description}
+                      </p>
+                    </div>
+
+                    {/* Metadata Chips */}
+                    <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[11px] text-gray-500">
+                      <span className="flex items-center">
+                        <Clock size={12} className="mr-1 text-amber-500" />
+                        {project.estimated_time || '2-3 Hours'}
+                      </span>
+                      <span className="flex items-center">
+                        <Layers size={12} className="mr-1 text-blue-500" />
+                        {project.component_count || 5}+ Components
+                      </span>
+                    </div>
+
+                    {/* Store Kit Pricing & Purchase Actions */}
+                    {kit && price !== null && (
+                      <div className="pt-2 border-t border-gray-100 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-baseline space-x-2">
+                            <span className="text-base font-extrabold text-gray-900">
+                              ₹{Number(price).toLocaleString('en-IN')}
+                            </span>
+                            {hasDiscount && (
+                              <span className="text-xs text-gray-400 line-through">
+                                ₹{Number(kit.regular_price).toLocaleString('en-IN')}
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                            isOutOfStock ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {isOutOfStock ? 'Out of Stock' : `In Stock (${kit.stock_quantity})`}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            onClick={() => handleAddKitToCart(project)}
+                            disabled={isOutOfStock || addingId === kit.id}
+                            className={`py-2 px-2.5 rounded text-xs font-bold flex items-center justify-center space-x-1 transition shadow-xs ${
+                              isAdded
+                                ? 'bg-emerald-600 text-white'
+                                : isOutOfStock
+                                  ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                                  : 'bg-amber-400 hover:bg-amber-500 text-gray-950'
+                            }`}
+                          >
+                            {isAdded ? <Check size={13} /> : <ShoppingCart size={13} />}
+                            <span>{isAdded ? 'Added!' : addingId === kit.id ? 'Adding...' : 'Add Kit to Cart'}</span>
+                          </button>
+
+                          <Link
+                            to={`/product/${kit.slug}`}
+                            className="py-2 px-2.5 bg-gray-900 hover:bg-gray-800 text-white font-bold rounded text-xs flex items-center justify-center space-x-1 transition"
+                          >
+                            <ShoppingBag size={13} />
+                            <span>Buy Product</span>
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Action Button */}
+                    <Link
+                      to={`/projects/${project.slug}`}
+                      className="w-full py-2 px-3 bg-gray-50 hover:bg-amber-50 text-gray-800 hover:text-amber-900 font-bold rounded text-xs border border-gray-200 hover:border-amber-400 flex items-center justify-center space-x-1.5 transition-all"
+                    >
+                      <span>View Project & Kit BOM</span>
+                      <ArrowRight size={13} />
+                    </Link>
+                  </div>
                 </div>
-
-                {/* Content */}
-                <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                  <div className="space-y-1.5">
-                    <h3 className="font-bold text-sm text-gray-900 line-clamp-1 group-hover:text-amber-600 transition-colors">
-                      {project.title}
-                    </h3>
-                    <p className="text-xs text-gray-600 line-clamp-2 leading-relaxed">
-                      {project.short_description || project.description}
-                    </p>
-                  </div>
-
-                  {/* Metadata Chips */}
-                  <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[11px] text-gray-500">
-                    <span className="flex items-center">
-                      <Clock size={12} className="mr-1 text-amber-500" />
-                      {project.estimated_time || '2-3 Hours'}
-                    </span>
-                    <span className="flex items-center">
-                      <Layers size={12} className="mr-1 text-blue-500" />
-                      {project.component_count || 5}+ Components
-                    </span>
-                  </div>
-
-                  {/* Action Button */}
-                  <Link
-                    to={`/projects/${project.slug}`}
-                    className="w-full mt-2 py-2 px-3 bg-gray-50 hover:bg-amber-500 text-gray-800 hover:text-gray-950 font-bold rounded text-xs border border-gray-200 hover:border-amber-500 flex items-center justify-center space-x-1.5 transition-all"
-                  >
-                    <span>View Project & Kit BOM</span>
-                    <ArrowRight size={13} />
-                  </Link>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

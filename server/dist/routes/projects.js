@@ -4,10 +4,98 @@ exports.projectsRouter = void 0;
 const express_1 = require("express");
 const database_js_1 = require("../database.js");
 const auth_js_1 = require("../middleware/auth.js");
+const database_js_2 = require("../config/database.js");
+const Product_js_1 = require("../models/Product.js");
+const projectKitProducts_js_1 = require("../config/projectKitProducts.js");
+const cache_js_1 = require("../utils/cache.js");
 exports.projectsRouter = (0, express_1.Router)();
-// GET / - Public active projects list
-exports.projectsRouter.get('/', (req, res) => {
+async function resolveProjectKitMap(projectSlugs) {
+    const result = {};
+    if (projectSlugs.length === 0)
+        return result;
+    const targetSkus = projectSlugs
+        .map((s) => projectKitProducts_js_1.PROJECT_SLUG_TO_PRODUCT_SKU[s])
+        .filter(Boolean);
+    const candidateSlugs = projectSlugs.flatMap((s) => [s, `${s}-diy-kit`, `${s}-kit`]);
+    if ((0, database_js_2.isMongoConnected)()) {
+        try {
+            const mongoProducts = await Product_js_1.Product.find({
+                is_active: true,
+                deleted_at: null,
+                $or: [
+                    { sku: { $in: targetSkus } },
+                    { slug: { $in: candidateSlugs } }
+                ]
+            }).lean();
+            const bySku = new Map();
+            const bySlug = new Map();
+            mongoProducts.forEach((mp) => {
+                if (mp.sku)
+                    bySku.set(String(mp.sku).toUpperCase(), mp);
+                if (mp.slug)
+                    bySlug.set(String(mp.slug).toLowerCase(), mp);
+            });
+            for (const pSlug of projectSlugs) {
+                const sku = projectKitProducts_js_1.PROJECT_SLUG_TO_PRODUCT_SKU[pSlug];
+                const matched = (sku && bySku.get(sku.toUpperCase())) ||
+                    bySlug.get(`${pSlug}-diy-kit`) ||
+                    bySlug.get(`${pSlug}-kit`) ||
+                    bySlug.get(pSlug);
+                if (matched && matched.id) {
+                    const img = matched.image_url ||
+                        (Array.isArray(matched.images) && matched.images[0]?.url) ||
+                        'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=800&q=80';
+                    result[pSlug] = {
+                        id: Number(matched.id),
+                        slug: matched.slug,
+                        sku: matched.sku,
+                        name: matched.name,
+                        regular_price: Number(matched.price || 0),
+                        discounted_price: matched.discounted_price !== undefined && matched.discounted_price !== null ? Number(matched.discounted_price) : null,
+                        stock_quantity: Number(matched.stock_quantity || 0),
+                        primary_image: img,
+                        category_slug: matched.category_slug
+                    };
+                }
+            }
+            if (Object.keys(result).length > 0)
+                return result;
+        }
+        catch { }
+    }
+    // SQLite lookup fallback
     try {
+        const findProd = database_js_1.db.prepare(`
+      SELECT p.id, p.slug, p.sku, p.name, p.regular_price, p.discounted_price, p.stock_quantity,
+        (SELECT image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order ASC LIMIT 1) as primary_image
+      FROM products p
+      WHERE (p.sku = ? OR p.slug = ? OR p.slug = ?) AND p.is_active = 1 AND p.deleted_at IS NULL
+      LIMIT 1
+    `);
+        for (const pSlug of projectSlugs) {
+            const sku = projectKitProducts_js_1.PROJECT_SLUG_TO_PRODUCT_SKU[pSlug] || '';
+            const row = findProd.get(sku, `${pSlug}-diy-kit`, pSlug);
+            if (row) {
+                result[pSlug] = {
+                    id: Number(row.id),
+                    slug: row.slug,
+                    sku: row.sku,
+                    name: row.name,
+                    regular_price: Number(row.regular_price || 0),
+                    discounted_price: row.discounted_price !== undefined && row.discounted_price !== null ? Number(row.discounted_price) : null,
+                    stock_quantity: Number(row.stock_quantity || 0),
+                    primary_image: row.primary_image || 'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=800&q=80'
+                };
+            }
+        }
+    }
+    catch { }
+    return result;
+}
+// GET / - Public active projects list
+exports.projectsRouter.get('/', async (req, res) => {
+    try {
+        (0, cache_js_1.setDynamicCacheControl)(res);
         const { category, difficulty, search } = req.query;
         let sql = `SELECT * FROM projects WHERE is_active = 1`;
         const params = [];
@@ -26,11 +114,13 @@ exports.projectsRouter.get('/', (req, res) => {
         }
         sql += ` ORDER BY is_featured DESC, id ASC`;
         const projects = database_js_1.db.prepare(sql).all(...params);
-        // Attach component count to each project
+        const kitMap = await resolveProjectKitMap(projects.map((p) => p.slug));
+        // Attach component count and linked store kit product to each project
         const getCount = database_js_1.db.prepare(`SELECT COUNT(*) as count FROM project_components WHERE project_id = ?`);
         const enriched = projects.map(p => ({
             ...p,
-            component_count: getCount.get(p.id)?.count || 0
+            component_count: getCount.get(p.id)?.count || 0,
+            kit_product: kitMap[p.slug] || null
         }));
         res.json({ projects: enriched });
     }
@@ -53,9 +143,10 @@ exports.projectsRouter.get('/admin/all', auth_js_1.authenticateToken, (0, auth_j
         res.status(500).json({ error: 'Failed to fetch admin projects', details: err.message });
     }
 });
-// GET /:slug - Public single project with components
-exports.projectsRouter.get('/:slug', (req, res) => {
+// GET /:slug - Public single project with components & linked store kit product
+exports.projectsRouter.get('/:slug', async (req, res) => {
     try {
+        (0, cache_js_1.setDynamicCacheControl)(res);
         const project = database_js_1.db.prepare(`SELECT * FROM projects WHERE slug = ? OR id = ?`).get(req.params.slug, req.params.slug);
         if (!project) {
             return res.status(404).json({ error: 'DIY Project not found' });
@@ -68,10 +159,17 @@ exports.projectsRouter.get('/:slug', (req, res) => {
         const components = database_js_1.db.prepare(`
       SELECT pc.*, p.slug as product_slug, p.discounted_price, p.regular_price, p.stock_quantity
       FROM project_components pc
-      LEFT JOIN products p ON pc.product_id = p.id
+      LEFT JOIN products p ON pc.product_id = p.id AND p.deleted_at IS NULL AND p.is_active = 1
       WHERE pc.project_id = ?
     `).all(project.id);
-        res.json({ project, components });
+        const kitMap = await resolveProjectKitMap([project.slug]);
+        res.json({
+            project: {
+                ...project,
+                kit_product: kitMap[project.slug] || null
+            },
+            components
+        });
     }
     catch (err) {
         res.status(500).json({ error: 'Failed to fetch project details', details: err.message });

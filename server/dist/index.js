@@ -38,6 +38,7 @@ const rateLimiter_js_1 = require("./middleware/rateLimiter.js");
 const validate_js_1 = require("./middleware/validate.js");
 const errorHandler_js_1 = require("./middleware/errorHandler.js");
 const migrateFromSqlite_js_1 = require("./migrations/migrateFromSqlite.js");
+const projectKitSeeder_js_1 = require("./services/projectKitSeeder.js");
 const app = (0, express_1.default)();
 // Security Headers (Helmet) & Rate Limiting
 app.use(rateLimiter_js_1.securityHeaders);
@@ -45,28 +46,55 @@ app.use(rateLimiter_js_1.apiRateLimiter);
 // Initialize databases & seed defaults safely
 try {
     (0, database_js_1.initDatabase)();
+    if (!process.env.MONGODB_URI && !process.env.VERCEL) {
+        (0, projectKitSeeder_js_1.ensureProjectKitProductsInSqlite)();
+    }
 }
 catch (err) {
     console.warn('SQLite database initialization warning:', err);
 }
-// Initialize MongoDB Atlas connection asynchronously
-(0, database_js_3.connectToDatabase)()
-    .then(async (m) => {
-    if (m && (0, database_js_3.isMongoConnected)()) {
-        console.log('[MongoDB Atlas] Central Database connection verified.');
-        // Auto-run idempotent migration & sync down from MongoDB Atlas master
-        try {
-            await (0, migrateFromSqlite_js_1.runMigrationToMongo)();
-            await (0, products_js_1.syncFromMongoMaster)();
+// Initialize MongoDB Atlas connection cleanly (single-flight promise)
+let mongoInitPromise = null;
+function ensureMongoReady() {
+    if (mongoInitPromise)
+        return mongoInitPromise;
+    mongoInitPromise = (0, database_js_3.connectToDatabase)()
+        .then(async (m) => {
+        if (m && (0, database_js_3.isMongoConnected)()) {
+            console.log('[MongoDB Atlas] Central Database connection verified.');
+            // Auto-run idempotent migration, seed project kits once, and sync down from MongoDB Atlas master
+            try {
+                await (0, migrateFromSqlite_js_1.runMigrationToMongo)();
+                await (0, projectKitSeeder_js_1.ensureProjectKitProductsInMongo)();
+                await (0, products_js_1.syncFromMongoMaster)();
+            }
+            catch (migErr) {
+                console.warn('[MongoDB Atlas] Auto-migration/sync warning:', migErr.message);
+            }
         }
-        catch (migErr) {
-            console.warn('[MongoDB Atlas] Auto-migration/sync warning:', migErr.message);
+        else if (process.env.VERCEL || process.env.MONGODB_URI) {
+            // Fallback when remote MongoDB is temporarily unreachable
+            (0, projectKitSeeder_js_1.ensureProjectKitProductsInSqlite)();
         }
-    }
-})
-    .catch((err) => {
-    console.warn('[MongoDB Atlas] Deferred connection note:', err.message);
-});
+    })
+        .catch((err) => {
+        console.warn('[MongoDB Atlas] Deferred connection note:', err.message);
+    });
+    return mongoInitPromise;
+}
+ensureMongoReady();
+// On Vercel / configured remote MongoDB, await MongoDB connection & initial sync before API requests
+if (process.env.MONGODB_URI || process.env.VERCEL) {
+    app.use(async (req, _res, next) => {
+        if (req.path.startsWith('/api') || req.headers.accept?.includes('application/json')) {
+            await Promise.race([
+                ensureMongoReady(),
+                new Promise((resolve) => setTimeout(resolve, 4500))
+            ]);
+        }
+        next();
+    });
+}
 // CORS configuration
 app.use((0, cors_1.default)({
     origin: true, // Allow frontend dev and prod
