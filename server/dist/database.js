@@ -428,8 +428,96 @@ function initDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS stl_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_id TEXT UNIQUE NOT NULL,
+      user_id INTEGER,
+      guest_id TEXT,
+      original_file_name TEXT NOT NULL,
+      sanitized_file_name TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      disk_path TEXT,
+      gridfs_id TEXT,
+      dimensions_json TEXT NOT NULL,
+      sha256_hash TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_cart_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cart_id INTEGER NOT NULL,
+      custom_order_id TEXT NOT NULL,
+      stl_file_id TEXT NOT NULL,
+      stl_file_url TEXT NOT NULL,
+      original_file_name TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      dimensions_json TEXT NOT NULL,
+      material TEXT NOT NULL DEFAULT 'PLA',
+      infill INTEGER NOT NULL DEFAULT 20,
+      layer_height REAL NOT NULL DEFAULT 0.20,
+      print_quality TEXT NOT NULL DEFAULT 'Standard',
+      estimated_weight REAL NOT NULL,
+      estimated_print_time_minutes INTEGER DEFAULT 0,
+      rate_per_gram REAL NOT NULL DEFAULT 10,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      printing_subtotal REAL NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(cart_id) REFERENCES carts(id) ON DELETE CASCADE,
+      UNIQUE(cart_id, custom_order_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_printing_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id TEXT UNIQUE NOT NULL,
+      linked_order_id INTEGER,
+      linked_order_number TEXT,
+      user_id INTEGER,
+      guest_id TEXT,
+      customer_name TEXT NOT NULL,
+      customer_email TEXT,
+      customer_phone TEXT NOT NULL,
+      stl_file_id TEXT NOT NULL,
+      stl_file_url TEXT NOT NULL,
+      original_file_name TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      dimensions_json TEXT NOT NULL,
+      material TEXT NOT NULL DEFAULT 'PLA',
+      infill INTEGER NOT NULL DEFAULT 20,
+      layer_height REAL NOT NULL DEFAULT 0.20,
+      print_quality TEXT NOT NULL DEFAULT 'Standard',
+      estimated_weight REAL NOT NULL,
+      estimated_print_time_minutes INTEGER DEFAULT 0,
+      slicer_engine TEXT DEFAULT 'VKLayerSlicerEngine',
+      rate_per_gram REAL NOT NULL DEFAULT 10,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      printing_subtotal REAL NOT NULL,
+      shipping_charge REAL NOT NULL DEFAULT 0,
+      final_total REAL NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'Pending Payment',
+      order_status TEXT NOT NULL DEFAULT 'Pending',
+      admin_notes TEXT,
+      internal_cost_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(linked_order_id) REFERENCES orders(id) ON DELETE SET NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
   `);
         // Migrate columns if table already existed
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN item_type TEXT DEFAULT 'product';`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN custom_order_id TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN custom_config_json TEXT;`);
+        }
+        catch (e) { }
         try {
             exports.db.exec(`ALTER TABLE orders ADD COLUMN utr_number TEXT;`);
         }
@@ -604,7 +692,24 @@ function seedInitialData() {
             upi_qr_enabled: 'true',
             upi_id: '8555997052@ibl',
             upi_payee_name: 'Mr Suroju Jnana Venkata Karthik',
-            upi_qr_image_url: '/upi-qr-code.jpg'
+            upi_qr_image_url: '/upi-qr-code.jpg',
+            // Custom 3D Printing Module Configuration (PLA only, ₹10/gram default, no minimum charge)
+            printing_rate_per_gram: '10',
+            pla_density_g_cm3: '1.24',
+            printer_profile_json: JSON.stringify({
+                profileName: 'VK Standard FDM 0.4mm PLA',
+                nozzleDiameterMm: 0.4,
+                filamentDiameterMm: 1.75,
+                wallLineCount: 2,
+                topBottomThicknessMm: 0.8,
+                printSpeedMmS: 50,
+                infillSpeedMmS: 60,
+                brimWidthMm: 4
+            }),
+            pla_internal_cost_per_gram: '1.8',
+            printing_electricity_cost_per_hour: '12',
+            printing_wastage_percent: '8',
+            printing_machine_cost_per_hour: '25'
         };
         const getSettingStmt = exports.db.prepare('SELECT id FROM website_settings WHERE key = ?');
         const insertSettingStmt = exports.db.prepare('INSERT INTO website_settings (key, value) VALUES (?, ?)');

@@ -589,11 +589,38 @@ export function filterFallbackProducts(params: {
   };
 }
 
+function roundLocalCurrency(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+function getSafeEffectivePrice(regularPrice: number, discountedPrice?: number | null): number {
+  const reg = Number(regularPrice) || 0;
+  const disc = Number(discountedPrice);
+  if (discountedPrice !== null && discountedPrice !== undefined && Number.isFinite(disc) && disc > 0 && disc < reg) {
+    return roundLocalCurrency(disc);
+  }
+  return roundLocalCurrency(reg);
+}
+
 export function getLocalCart(): { items: CartItem[]; subtotal: number; count: number } {
   try {
     const raw = localStorage.getItem('vk_cart_items');
-    const items: CartItem[] = raw ? JSON.parse(raw) : [];
-    const subtotal = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+    const parsed: CartItem[] = raw ? JSON.parse(raw) : [];
+    const items = (Array.isArray(parsed) ? parsed : [])
+      .filter((i) => i && Number.isInteger(Number(i.product_id)) && Number(i.quantity) > 0)
+      .map((i) => {
+        const unit = getSafeEffectivePrice(i.regular_price ?? i.price, i.discounted_price);
+        const qty = Math.max(1, Math.floor(Number(i.quantity)));
+        return {
+          ...i,
+          price: unit,
+          quantity: qty,
+          total: roundLocalCurrency(unit * qty)
+        };
+      });
+    const subtotal = roundLocalCurrency(items.reduce((sum, item) => sum + item.total, 0));
     const count = items.reduce((sum, item) => sum + item.quantity, 0);
     return { items, subtotal, count };
   } catch (e) {
@@ -602,15 +629,16 @@ export function getLocalCart(): { items: CartItem[]; subtotal: number; count: nu
 }
 
 export function addLocalCartItem(productId: number, quantity: number = 1): void {
+  const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
   const { items } = getLocalCart();
   const existingIndex = items.findIndex(i => i.product_id === productId);
   if (existingIndex > -1) {
-    items[existingIndex].quantity += quantity;
-    items[existingIndex].total = items[existingIndex].quantity * items[existingIndex].price;
+    items[existingIndex].quantity += safeQty;
+    items[existingIndex].total = roundLocalCurrency(items[existingIndex].quantity * items[existingIndex].price);
   } else {
     const prod = FALLBACK_PRODUCTS.find(p => p.id === productId);
     if (prod) {
-      const price = prod.discounted_price || prod.regular_price;
+      const price = getSafeEffectivePrice(prod.regular_price, prod.discounted_price);
       items.push({
         cart_item_id: Date.now(),
         product_id: prod.id,
@@ -621,9 +649,9 @@ export function addLocalCartItem(productId: number, quantity: number = 1): void 
         regular_price: prod.regular_price,
         discounted_price: prod.discounted_price,
         stock_quantity: prod.stock_quantity,
-        quantity,
+        quantity: safeQty,
         image_url: prod.primary_image || (prod.images && prod.images[0]?.image_url) || '',
-        total: price * quantity
+        total: roundLocalCurrency(price * safeQty)
       });
     }
   }
@@ -631,12 +659,13 @@ export function addLocalCartItem(productId: number, quantity: number = 1): void 
 }
 
 export function updateLocalCartQuantity(productId: number, quantity: number): void {
+  const safeQty = Math.floor(Number(quantity) || 0);
   const { items } = getLocalCart();
   const filtered = items.filter(i => {
     if (i.product_id === productId) {
-      i.quantity = quantity;
-      i.total = i.price * quantity;
-      return quantity > 0;
+      i.quantity = safeQty;
+      i.total = roundLocalCurrency(i.price * safeQty);
+      return safeQty > 0;
     }
     return true;
   });

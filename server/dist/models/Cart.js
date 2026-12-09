@@ -41,10 +41,35 @@ const CartItemSchema = new mongoose_1.Schema({
     quantity: { type: Number, required: true, min: 1, default: 1 },
     added_at: { type: Date, default: Date.now },
 });
+const CustomPrintCartItemSchema = new mongoose_1.Schema({
+    custom_order_id: { type: String, required: true },
+    stl_file_id: { type: String, required: true },
+    stl_file_url: { type: String, required: true },
+    original_file_name: { type: String, required: true },
+    file_size: { type: Number, required: true },
+    dimensions: {
+        xMm: Number,
+        yMm: Number,
+        zMm: Number,
+        volumeCm3: Number,
+        triangleCount: Number,
+    },
+    material: { type: String, default: 'PLA' },
+    infill: { type: Number, required: true },
+    layer_height: { type: Number, required: true },
+    print_quality: { type: String, required: true },
+    estimated_weight: { type: Number, required: true },
+    estimated_print_time_minutes: { type: Number, default: 0 },
+    rate_per_gram: { type: Number, required: true },
+    quantity: { type: Number, required: true, min: 1 },
+    printing_subtotal: { type: Number, required: true },
+    added_at: { type: Date, default: Date.now },
+});
 const CartSchema = new mongoose_1.Schema({
     customer_id: { type: Number, index: true },
     session_id: { type: String, index: true },
     items: { type: [CartItemSchema], default: [] },
+    custom_items: { type: [CustomPrintCartItemSchema], default: [] },
 }, {
     timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
 });

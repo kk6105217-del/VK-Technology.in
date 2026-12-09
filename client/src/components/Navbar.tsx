@@ -88,6 +88,7 @@ export const Navbar: React.FC<NavbarProps> = ({ isMobileOpen = false, setIsMobil
     { name: 'Raspberry Pi', path: '/category/raspberry-pi' },
     { name: 'PCB & Electronics', path: '/category/pcb-tools-and-accessories' },
     { name: 'DIY Projects', path: '/projects' },
+    { name: 'Custom 3D Printing', path: '/custom-3d-printing' },
     { name: 'Companion Apps', path: '/apps' },
     { name: 'New Arrivals', path: '/products?sort=newest' },
     { name: 'Offers', path: '/products?featured=true' },

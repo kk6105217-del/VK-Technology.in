@@ -36,14 +36,17 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Order = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
 const OrderItemSchema = new mongoose_1.Schema({
-    product_id: { type: Number, required: true },
+    product_id: { type: Number, required: false },
     product_ref: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product' },
+    item_type: { type: String, enum: ['product', 'custom_3d_print'], default: 'product' },
+    custom_order_id: { type: String },
+    custom_config: { type: mongoose_1.Schema.Types.Mixed },
     name: { type: String, required: true },
     sku: { type: String, required: true },
     price: { type: Number, required: true },
     quantity: { type: Number, required: true, min: 1 },
     total: { type: Number, required: true },
-    image_url: { type: String, required: true },
+    image_url: { type: String, default: '' },
 });
 const TrackingEventSchema = new mongoose_1.Schema({
     status: { type: String, required: true },

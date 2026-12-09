@@ -1,11 +1,24 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ordersRouter = void 0;
 const express_1 = require("express");
+const crypto_1 = __importDefault(require("crypto"));
 const database_js_1 = require("../database.js");
 const config_js_1 = require("../config.js");
 const paymentService_js_1 = require("../services/paymentService.js");
 const auth_js_1 = require("../middleware/auth.js");
+const database_js_2 = require("../config/database.js");
+const Product_js_1 = require("../models/Product.js");
+const Order_js_1 = require("../models/Order.js");
+const CustomPrintingOrder_js_1 = require("../models/CustomPrintingOrder.js");
+const cart_js_1 = require("./cart.js");
+const billing_js_1 = require("../services/billing.js");
+const stlSlicer_js_1 = require("../services/stlSlicer.js");
+const stlStorage_js_1 = require("../services/stlStorage.js");
+const custom3dPrinting_js_1 = require("./custom3dPrinting.js");
 const notifications_js_1 = require("../services/notifications.js");
 exports.ordersRouter = (0, express_1.Router)();
 // Helper to generate unique order number
@@ -17,80 +30,195 @@ function generateOrderNumber() {
 // Create a new order (Supports both logged-in users and guests)
 exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
     try {
-        const { customer_name, customer_email, customer_phone, shipping_address, items, coupon_code, payment_method, // 'razorpay' | 'cod' | 'upi_qr'
+        const { customer_name, customer_email, customer_phone, shipping_address, items = [], custom_items = [], coupon_code, payment_method, // 'razorpay' | 'cod' | 'upi_qr'
         notes, utr_number, payment_screenshot } = req.body;
-        if (!customer_name || !customer_email || !customer_phone || !shipping_address || !items || !Array.isArray(items) || items.length === 0) {
-            res.status(400).json({ error: 'Please provide all customer details, shipping address, and order items.' });
+        const regularItemsInput = Array.isArray(items) ? items : [];
+        const customItemsInput = Array.isArray(custom_items) ? custom_items : [];
+        if (!customer_name ||
+            !customer_email ||
+            !customer_phone ||
+            !shipping_address ||
+            (regularItemsInput.length === 0 && customItemsInput.length === 0)) {
+            res.status(400).json({ error: 'Please provide all customer details, shipping address, and at least one item.' });
             return;
         }
         if (!['razorpay', 'cod', 'upi_qr'].includes(payment_method)) {
             res.status(400).json({ error: 'Invalid payment method selected.' });
             return;
         }
-        // Server-side validation of items, prices, and stock
-        let subtotal = 0;
+        const userId = req.user ? Number(req.user.id) : null;
+        const guestId = (req.headers['x-guest-id'] || '').trim() || null;
+        // Server-side validation of regular products, prices, and stock (NEVER trust client prices)
         const validatedItems = [];
-        for (const item of items) {
-            const product = database_js_1.db.prepare(`
+        for (const item of regularItemsInput) {
+            const productId = Number(item?.product_id);
+            const quantity = Math.floor(Number(item?.quantity));
+            if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+                res.status(400).json({ error: 'Invalid product or quantity in order payload.' });
+                return;
+            }
+            let product = database_js_1.db.prepare(`
         SELECT p.*, 
           (SELECT image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC LIMIT 1) as primary_image
         FROM products p 
         WHERE p.id = ? AND p.is_active = 1 AND p.deleted_at IS NULL
-      `).get(item.product_id);
+      `).get(productId);
+            if (!product && (0, database_js_2.isMongoConnected)()) {
+                const mongoProd = await Product_js_1.Product.findOne({ id: productId, is_active: true, deleted_at: null }).lean();
+                if (mongoProd) {
+                    product = {
+                        id: Number(mongoProd.id),
+                        name: mongoProd.name,
+                        sku: mongoProd.sku,
+                        regular_price: mongoProd.price,
+                        discounted_price: mongoProd.discounted_price,
+                        stock_quantity: mongoProd.stock_quantity,
+                        primary_image: mongoProd.image_url || ''
+                    };
+                }
+            }
             if (!product) {
-                res.status(400).json({ error: `Product ID #${item.product_id} is no longer available.` });
+                res.status(400).json({ error: `Product ID #${productId} is no longer available.` });
                 return;
             }
-            if (product.stock_quantity < item.quantity) {
+            if (Number(product.stock_quantity) < quantity) {
                 res.status(400).json({
                     error: `Insufficient stock for "${product.name}". Only ${product.stock_quantity} left in stock.`
                 });
                 return;
             }
-            const unitPrice = product.discounted_price !== null && product.discounted_price !== undefined
-                ? Number(product.discounted_price)
-                : Number(product.regular_price);
-            const itemTotal = unitPrice * Number(item.quantity);
-            subtotal += itemTotal;
+            const unitPrice = (0, billing_js_1.getEffectiveUnitPrice)(product.regular_price, product.discounted_price);
+            const itemTotal = (0, billing_js_1.roundCurrency)(unitPrice * quantity);
             validatedItems.push({
-                product_id: product.id,
+                item_type: 'product',
+                product_id: Number(product.id),
                 product_name: product.name,
                 product_sku: product.sku,
                 product_image: product.primary_image || '',
                 unit_price: unitPrice,
-                quantity: Number(item.quantity),
+                quantity,
                 total_price: itemTotal
             });
         }
-        // Coupon calculation
-        let discountAmount = 0;
+        // Server-side validation and re-slicing of Custom 3D Printing items
+        const settings = customItemsInput.length > 0 ? await (0, stlSlicer_js_1.getPrintingEngineSettings)() : null;
+        const validatedCustomItems = [];
+        for (const cItem of customItemsInput) {
+            const stlFileId = String(cItem?.stlFileId || cItem?.stl_file_id || '').trim();
+            if (!stlFileId) {
+                res.status(400).json({ error: 'Custom 3D print item is missing stlFileId.' });
+                return;
+            }
+            const material = String(cItem?.material || 'PLA').toUpperCase();
+            if (material !== 'PLA') {
+                res.status(400).json({ error: 'Only PLA material is supported for Custom 3D Printing.' });
+                return;
+            }
+            const infill = Number(cItem?.infill ?? 20);
+            const layerHeight = Number(cItem?.layerHeight ?? cItem?.layer_height ?? 0.2);
+            const printQuality = (cItem?.printQuality || cItem?.print_quality || 'Standard');
+            const quantity = Math.floor(Number(cItem?.quantity ?? 1));
+            if (!stlSlicer_js_1.ALLOWED_INFILL_VALUES.includes(infill) ||
+                !stlSlicer_js_1.ALLOWED_LAYER_HEIGHTS.includes(layerHeight) ||
+                !stlSlicer_js_1.ALLOWED_PRINT_QUALITIES.includes(printQuality) ||
+                !Number.isInteger(quantity) ||
+                quantity < 1 ||
+                quantity > 1000) {
+                res.status(400).json({ error: 'Invalid Custom 3D Printing configuration or quantity.' });
+                return;
+            }
+            const meta = await (0, stlStorage_js_1.getStlMetadata)(stlFileId);
+            const stlBuffer = await (0, stlStorage_js_1.readStlBuffer)(stlFileId);
+            if (!meta || !stlBuffer) {
+                res.status(400).json({ error: `STL model (${stlFileId}) is unavailable or expired. Please upload again.` });
+                return;
+            }
+            // Prevent accessing another customer's uploaded STL
+            if (meta.userId && userId && Number(meta.userId) !== userId && req.user?.role !== 'SUPER_ADMIN' && req.user?.role !== 'admin') {
+                res.status(403).json({ error: 'Unauthorized access to uploaded STL file.' });
+                return;
+            }
+            if (!userId && meta.guestId && guestId && meta.guestId !== guestId) {
+                res.status(403).json({ error: 'Unauthorized guest session for STL file.' });
+                return;
+            }
+            const parsedMesh = (0, stlSlicer_js_1.parseStlBuffer)(stlBuffer);
+            const sliceRes = await (0, stlSlicer_js_1.sliceStlModel)(stlBuffer, { material: 'PLA', infill, layerHeight, printQuality }, parsedMesh);
+            const pricing = (0, billing_js_1.calculateCustomPrintPricing)(sliceRes.estimatedWeightGrams, quantity, settings.ratePerGram);
+            const customOrderId = typeof cItem?.custom_order_id === 'string' && cItem.custom_order_id.trim()
+                ? cItem.custom_order_id.trim()
+                : `3DP-${Date.now().toString(36).toUpperCase()}-${crypto_1.default.randomBytes(3).toString('hex').toUpperCase()}`;
+            const internalCostEstimate = (0, custom3dPrinting_js_1.computeInternalProductionCost)(pricing.estimatedWeightPerPieceGrams, pricing.quantity, sliceRes.estimatedPrintTimeMinutes, pricing.printingSubtotal, settings.internalCosts);
+            validatedItems.push({
+                item_type: 'custom_3d_print',
+                product_id: null,
+                product_name: `Custom 3D Print (PLA): ${meta.originalFileName} [${infill}% infill, ${layerHeight}mm]`,
+                product_sku: `VK-3DP-${customOrderId.slice(-6)}`,
+                product_image: '',
+                unit_price: pricing.unitPrintingPrice,
+                quantity: pricing.quantity,
+                total_price: pricing.printingSubtotal,
+                custom_order_id: customOrderId,
+                custom_config: {
+                    stlFileId,
+                    stlFileUrl: `/api/custom-3d-printing/files/${stlFileId}`,
+                    originalFileName: meta.originalFileName,
+                    fileSize: meta.fileSize,
+                    dimensions: parsedMesh.dimensions,
+                    material: 'PLA',
+                    infill,
+                    layerHeight,
+                    printQuality,
+                    estimatedWeight: pricing.estimatedWeightPerPieceGrams,
+                    estimatedPrintTimeMinutes: sliceRes.estimatedPrintTimeMinutes,
+                    slicerEngine: sliceRes.slicerEngine,
+                    ratePerGram: pricing.ratePerGram,
+                    printingSubtotal: pricing.printingSubtotal,
+                    internalCostEstimate
+                }
+            });
+            validatedCustomItems.push({
+                customOrderId,
+                stlFileId,
+                stlFileUrl: `/api/custom-3d-printing/files/${stlFileId}`,
+                originalFileName: meta.originalFileName,
+                fileSize: meta.fileSize,
+                dimensions: parsedMesh.dimensions,
+                material: 'PLA',
+                infill,
+                layerHeight,
+                printQuality,
+                estimatedWeight: pricing.estimatedWeightPerPieceGrams,
+                estimatedPrintTimeMinutes: sliceRes.estimatedPrintTimeMinutes,
+                slicerEngine: sliceRes.slicerEngine,
+                ratePerGram: pricing.ratePerGram,
+                quantity: pricing.quantity,
+                printingSubtotal: pricing.printingSubtotal,
+                internalCostEstimate
+            });
+        }
+        // Coupon calculation via shared billing engine
         let appliedCoupon = null;
         if (coupon_code) {
             const coupon = database_js_1.db.prepare('SELECT * FROM coupons WHERE code = ? AND is_active = 1').get(coupon_code.trim().toUpperCase());
             if (coupon) {
-                if (!coupon.min_order_value || subtotal >= coupon.min_order_value) {
-                    if (coupon.discount_type === 'percentage') {
-                        discountAmount = (subtotal * coupon.discount_value) / 100;
-                        if (coupon.max_discount_amount && discountAmount > coupon.max_discount_amount) {
-                            discountAmount = coupon.max_discount_amount;
-                        }
-                    }
-                    else {
-                        discountAmount = coupon.discount_value;
-                    }
-                    appliedCoupon = coupon;
-                }
+                appliedCoupon = coupon;
             }
         }
-        // Shipping fee calculation
-        const freeShippingThreshold = 999;
-        let shippingFee = subtotal >= freeShippingThreshold ? 0 : 60;
-        if (payment_method === 'cod') {
-            shippingFee += 40; // COD handling fee
+        const billing = (0, billing_js_1.calculateUnifiedOrderBilling)({
+            productItemSubtotals: validatedItems.filter((i) => i.item_type === 'product').map((i) => i.total_price),
+            customPrintSubtotals: validatedCustomItems.map((c) => c.printingSubtotal),
+            coupon: appliedCoupon,
+            paymentMethod: payment_method
+        });
+        if (appliedCoupon && !billing.couponApplied) {
+            appliedCoupon = null;
         }
-        const totalAmount = Math.max(0, subtotal - discountAmount + shippingFee);
+        const subtotal = billing.subtotal;
+        const discountAmount = billing.discountAmount;
+        const shippingFee = billing.shippingFee;
+        const totalAmount = billing.totalAmount;
         const orderNumber = generateOrderNumber();
-        const userId = req.user ? req.user.id : null;
         // Initial status
         let paymentStatus = 'Pending Payment';
         let orderStatus = 'Pending Payment';
@@ -118,25 +246,142 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
     `);
         const insertResult = insertOrderStmt.run(orderNumber, userId, customer_name.trim(), customer_email.trim().toLowerCase(), customer_phone.trim(), JSON.stringify(shipping_address), subtotal, discountAmount, appliedCoupon ? appliedCoupon.code : null, shippingFee, totalAmount, payment_method, paymentStatus, orderStatus, notes || null, utr_number || null, payment_screenshot || null);
         const orderId = Number(insertResult.lastInsertRowid);
-        // Insert order items
+        // Insert order items (supporting both regular products and Custom 3D Printing orders)
         const insertItemStmt = database_js_1.db.prepare(`
       INSERT INTO order_items (
-        order_id, product_id, product_name, product_sku, product_image,
-        unit_price, quantity, total_price
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        order_id, product_id, item_type, custom_order_id, custom_config_json,
+        product_name, product_sku, product_image, unit_price, quantity, total_price
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
         for (const item of validatedItems) {
-            insertItemStmt.run(orderId, item.product_id, item.product_name, item.product_sku, item.product_image, item.unit_price, item.quantity, item.total_price);
+            insertItemStmt.run(orderId, item.product_id || null, item.item_type || 'product', item.custom_order_id || null, item.custom_config ? JSON.stringify(item.custom_config) : null, item.product_name, item.product_sku, item.product_image, item.unit_price, item.quantity, item.total_price);
         }
-        // If Cash On Delivery or UPI QR, decrement stock & dispatch notifications
+        // Create dedicated CustomPrintingOrder records (SQLite + MongoDB) for Admin Dashboard management
+        const hasRegularProducts = validatedItems.some((i) => i.item_type === 'product');
+        const customOnlyShippingShare = !hasRegularProducts && validatedCustomItems.length > 0
+            ? (0, billing_js_1.roundCurrency)(shippingFee / validatedCustomItems.length)
+            : 0;
+        if (validatedCustomItems.length > 0) {
+            const insertCustomOrderStmt = database_js_1.db.prepare(`
+        INSERT INTO custom_printing_orders (
+          order_id, linked_order_id, linked_order_number, user_id, guest_id,
+          customer_name, customer_email, customer_phone,
+          stl_file_id, stl_file_url, original_file_name, file_size, dimensions_json,
+          material, infill, layer_height, print_quality,
+          estimated_weight, estimated_print_time_minutes, slicer_engine,
+          rate_per_gram, quantity, printing_subtotal, shipping_charge, final_total,
+          payment_status, order_status, internal_cost_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+            for (let idx = 0; idx < validatedCustomItems.length; idx++) {
+                const c = validatedCustomItems[idx];
+                // Allocate exact shipping without rounding drift if custom-only order; otherwise separate shipping lives on parent order
+                const allocatedShipping = !hasRegularProducts && idx === 0
+                    ? (0, billing_js_1.roundCurrency)(shippingFee - customOnlyShippingShare * (validatedCustomItems.length - 1))
+                    : customOnlyShippingShare;
+                const customFinalTotal = (0, billing_js_1.roundCurrency)(c.printingSubtotal + allocatedShipping);
+                insertCustomOrderStmt.run(c.customOrderId, orderId, orderNumber, userId, guestId, customer_name.trim(), customer_email.trim().toLowerCase(), customer_phone.trim(), c.stlFileId, c.stlFileUrl, c.originalFileName, c.fileSize, JSON.stringify(c.dimensions), c.material, c.infill, c.layerHeight, c.printQuality, c.estimatedWeight, c.estimatedPrintTimeMinutes, c.slicerEngine, c.ratePerGram, c.quantity, c.printingSubtotal, allocatedShipping, customFinalTotal, paymentStatus, 'Pending', JSON.stringify(c.internalCostEstimate));
+                if ((0, database_js_2.isMongoConnected)()) {
+                    try {
+                        await CustomPrintingOrder_js_1.CustomPrintingOrder.create({
+                            orderId: c.customOrderId,
+                            linkedOrderId: orderId,
+                            linkedOrderNumber: orderNumber,
+                            userId,
+                            guestId,
+                            customerName: customer_name.trim(),
+                            customerEmail: customer_email.trim().toLowerCase(),
+                            customerPhone: customer_phone.trim(),
+                            stlFileId: c.stlFileId,
+                            stlFileUrl: c.stlFileUrl,
+                            originalFileName: c.originalFileName,
+                            fileSize: c.fileSize,
+                            dimensions: c.dimensions,
+                            material: c.material,
+                            infill: c.infill,
+                            layerHeight: c.layerHeight,
+                            printQuality: c.printQuality,
+                            estimatedWeight: c.estimatedWeight,
+                            estimatedPrintTimeMinutes: c.estimatedPrintTimeMinutes,
+                            slicerEngine: c.slicerEngine,
+                            ratePerGram: c.ratePerGram,
+                            quantity: c.quantity,
+                            printingSubtotal: c.printingSubtotal,
+                            shippingCharge: allocatedShipping,
+                            finalTotal: customFinalTotal,
+                            paymentStatus,
+                            orderStatus: 'Pending',
+                            internalCostEstimate: c.internalCostEstimate
+                        });
+                    }
+                    catch (mongoCustomErr) {
+                        console.warn('[Custom3D] Mongo CustomPrintingOrder sync warning:', mongoCustomErr.message);
+                    }
+                }
+            }
+        }
+        // Mirror main order to MongoDB Atlas Order collection
+        if ((0, database_js_2.isMongoConnected)()) {
+            try {
+                const mongoPaymentStatus = paymentStatus === 'Paid' ? 'completed' : paymentStatus === 'Failed' ? 'failed' : 'pending';
+                await Order_js_1.Order.create({
+                    id: orderId,
+                    order_number: orderNumber,
+                    customer_id: userId || undefined,
+                    customer_name: customer_name.trim(),
+                    customer_email: customer_email.trim().toLowerCase(),
+                    customer_phone: customer_phone.trim(),
+                    items: validatedItems.map((i) => ({
+                        product_id: i.product_id || undefined,
+                        item_type: i.item_type || 'product',
+                        custom_order_id: i.custom_order_id || undefined,
+                        custom_config: i.custom_config || undefined,
+                        name: i.product_name,
+                        sku: i.product_sku,
+                        price: i.unit_price,
+                        quantity: i.quantity,
+                        total: i.total_price,
+                        image_url: i.product_image || ''
+                    })),
+                    pricing: {
+                        subtotal,
+                        discount_amount: discountAmount,
+                        coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
+                        shipping_fee: shippingFee,
+                        gst_amount: 0,
+                        total_amount: totalAmount
+                    },
+                    payment_method,
+                    payment_status: mongoPaymentStatus,
+                    order_status: payment_method === 'cod' || payment_method === 'upi_qr' ? 'processing' : 'pending',
+                    shipping_address: {
+                        full_name: shipping_address.full_name || customer_name.trim(),
+                        phone: shipping_address.phone || customer_phone.trim(),
+                        address_line1: shipping_address.address_line1 || '',
+                        address_line2: shipping_address.address_line2 || '',
+                        landmark: shipping_address.landmark || '',
+                        city: shipping_address.city || '',
+                        state: shipping_address.state || '',
+                        postal_code: shipping_address.postal_code || ''
+                    }
+                });
+            }
+            catch (mongoOrderErr) {
+                console.warn('[Orders] MongoDB order mirror warning:', mongoOrderErr.message);
+            }
+        }
+        // If Cash On Delivery or UPI QR, decrement stock, clear cart & dispatch notifications
         let notificationResult = null;
         if (payment_method === 'cod' || payment_method === 'upi_qr') {
             for (const item of validatedItems) {
-                database_js_1.db.prepare('UPDATE products SET stock_quantity = stock_quantity - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
+                if (item.product_id) {
+                    database_js_1.db.prepare('UPDATE products SET stock_quantity = stock_quantity - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
+                }
             }
             if (appliedCoupon) {
                 database_js_1.db.prepare('UPDATE coupons SET times_used = times_used + 1 WHERE id = ?').run(appliedCoupon.id);
             }
+            await (0, cart_js_1.clearCartForIdentity)(userId, guestId);
             // Record in upi_payments table if UPI QR
             if (payment_method === 'upi_qr') {
                 database_js_1.db.prepare(`
@@ -171,6 +416,7 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                 payment_method,
                 payment_status: paymentStatus,
                 order_status: orderStatus,
+                subtotal: subtotal,
                 shipping_fee: shippingFee,
                 discount_amount: discountAmount
             },
@@ -279,6 +525,21 @@ exports.ordersRouter.post('/verify-payment', auth_js_1.optionalToken, async (req
       INSERT INTO payments (order_id, payment_method, transaction_id, razorpay_order_id, razorpay_payment_id, razorpay_signature, amount, status)
       VALUES (?, 'razorpay', ?, ?, ?, ?, ?, 'success')
     `).run(order.id, razorpay_payment_id || `pay_${Date.now()}`, razorpay_order_id || null, razorpay_payment_id || null, razorpay_signature || null, order.total_amount);
+        // Update linked custom 3D printing orders & clear cart after verified payment
+        try {
+            database_js_1.db.prepare(`
+        UPDATE custom_printing_orders
+        SET payment_status = 'Paid', updated_at = datetime('now')
+        WHERE linked_order_id = ?
+      `).run(order.id);
+            if ((0, database_js_2.isMongoConnected)()) {
+                await CustomPrintingOrder_js_1.CustomPrintingOrder.updateMany({ linkedOrderId: order.id }, { $set: { paymentStatus: 'Paid' } });
+                await Order_js_1.Order.findOneAndUpdate({ id: order.id }, { $set: { payment_status: 'completed', order_status: 'processing' } });
+            }
+            const guestHdr = (req.headers['x-guest-id'] || '').trim() || null;
+            await (0, cart_js_1.clearCartForIdentity)(order.user_id ? Number(order.user_id) : null, guestHdr);
+        }
+        catch { }
         // Decrement stock for confirmed order
         const orderItems = database_js_1.db.prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?').all(order.id);
         for (const item of orderItems) {
@@ -645,7 +906,7 @@ exports.ordersRouter.get('/:id/invoice', auth_js_1.optionalToken, (req, res) => 
                 items: items.map(item => ({
                     id: item.id,
                     product_name: item.product_name,
-                    sku: item.sku || 'VK-GEN',
+                    sku: item.sku || item.product_sku || 'VK-GEN',
                     hsn_code: item.hsn_code || '85423100',
                     quantity: item.quantity,
                     unit_price: item.unit_price,

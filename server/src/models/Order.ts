@@ -1,8 +1,11 @@
 import mongoose, { Schema, Document, Model } from 'mongoose';
 
 export interface IOrderItem {
-  product_id: number;
+  product_id?: number | null;
   product_ref?: mongoose.Types.ObjectId;
+  item_type?: 'product' | 'custom_3d_print';
+  custom_order_id?: string;
+  custom_config?: Record<string, any>;
   name: string;
   sku: string;
   price: number;
@@ -72,14 +75,17 @@ export interface IOrder extends Document {
 }
 
 const OrderItemSchema = new Schema<IOrderItem>({
-  product_id: { type: Number, required: true },
+  product_id: { type: Number, required: false },
   product_ref: { type: Schema.Types.ObjectId, ref: 'Product' },
+  item_type: { type: String, enum: ['product', 'custom_3d_print'], default: 'product' },
+  custom_order_id: { type: String },
+  custom_config: { type: Schema.Types.Mixed },
   name: { type: String, required: true },
   sku: { type: String, required: true },
   price: { type: Number, required: true },
   quantity: { type: Number, required: true, min: 1 },
   total: { type: Number, required: true },
-  image_url: { type: String, required: true },
+  image_url: { type: String, default: '' },
 });
 
 const TrackingEventSchema = new Schema<ITrackingEvent>({

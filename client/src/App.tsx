@@ -34,6 +34,7 @@ import { LegalPolicyPage } from './pages/LegalPolicyPage';
 import { DiyProjectsPage } from './pages/DiyProjectsPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { AppsPage } from './pages/AppsPage';
+import { Custom3dPrintingPage } from './pages/Custom3dPrintingPage';
 
 // Admin Pages
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -43,6 +44,7 @@ import { AdminProducts } from './pages/admin/AdminProducts';
 import { AdminCategories } from './pages/admin/AdminCategories';
 import { AdminInventory } from './pages/admin/AdminInventory';
 import { AdminOrders } from './pages/admin/AdminOrders';
+import { AdminCustom3dPrinting } from './pages/admin/AdminCustom3dPrinting';
 import { AdminCoupons } from './pages/admin/AdminCoupons';
 import { AdminBanners } from './pages/admin/AdminBanners';
 import { AdminReviews } from './pages/admin/AdminReviews';
@@ -152,6 +154,7 @@ export function App() {
                   <Route path="categories" element={<AdminCategories />} />
                   <Route path="inventory" element={<AdminInventory />} />
                   <Route path="orders" element={<AdminOrders />} />
+                  <Route path="custom-3d-printing" element={<AdminCustom3dPrinting />} />
                   <Route path="upi-payments" element={<AdminUpiPayments />} />
                   <Route path="coupons" element={<AdminCoupons />} />
                   <Route path="banners" element={<AdminBanners />} />
@@ -175,6 +178,7 @@ export function App() {
                   <Route path="projects" element={<DiyProjectsPage />} />
                   <Route path="diy-projects" element={<DiyProjectsPage />} />
                   <Route path="projects/:slug" element={<ProjectDetailPage />} />
+                  <Route path="custom-3d-printing" element={<Custom3dPrintingPage />} />
                   <Route path="apps" element={<AppsPage />} />
                   <Route path="category/:slug" element={<CategoryPage />} />
                   <Route path="product/:slug" element={<ProductDetailPage />} />

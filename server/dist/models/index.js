@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AppItem = exports.Banner = exports.WebsiteSetting = exports.AuditLog = exports.Tutorial = exports.BulkOrder = exports.Notification = exports.Coupon = exports.Review = exports.Wishlist = exports.Cart = exports.Inventory = exports.Payment = exports.Order = exports.Category = exports.Product = exports.Admin = exports.User = void 0;
+exports.AppItem = exports.Banner = exports.WebsiteSetting = exports.AuditLog = exports.Tutorial = exports.BulkOrder = exports.Notification = exports.Coupon = exports.Review = exports.Wishlist = exports.CustomPrintingOrder = exports.Cart = exports.Inventory = exports.Payment = exports.Order = exports.Category = exports.Product = exports.Admin = exports.User = void 0;
 var User_js_1 = require("./User.js");
 Object.defineProperty(exports, "User", { enumerable: true, get: function () { return User_js_1.User; } });
 var Admin_js_1 = require("./Admin.js");
@@ -17,6 +17,8 @@ var Inventory_js_1 = require("./Inventory.js");
 Object.defineProperty(exports, "Inventory", { enumerable: true, get: function () { return Inventory_js_1.Inventory; } });
 var Cart_js_1 = require("./Cart.js");
 Object.defineProperty(exports, "Cart", { enumerable: true, get: function () { return Cart_js_1.Cart; } });
+var CustomPrintingOrder_js_1 = require("./CustomPrintingOrder.js");
+Object.defineProperty(exports, "CustomPrintingOrder", { enumerable: true, get: function () { return CustomPrintingOrder_js_1.CustomPrintingOrder; } });
 var Wishlist_js_1 = require("./Wishlist.js");
 Object.defineProperty(exports, "Wishlist", { enumerable: true, get: function () { return Wishlist_js_1.Wishlist; } });
 var Review_js_1 = require("./Review.js");

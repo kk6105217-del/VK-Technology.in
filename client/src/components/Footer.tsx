@@ -45,6 +45,11 @@ export const Footer: React.FC = () => {
                 </Link>
               </li>
               <li>
+                <Link to="/custom-3d-printing" className="hover:underline hover:text-white">
+                  Custom 3D Printing (PLA)
+                </Link>
+              </li>
+              <li>
                 <Link to="/apps" className="hover:underline hover:text-white">
                   Companion Apps & Tools
                 </Link>

@@ -27,6 +27,7 @@ import { bulkOrdersRouter } from './routes/bulkOrders.js';
 import { customersRouter } from './routes/customers.js';
 import { staffRouter } from './routes/staff.js';
 import { inventoryRouter } from './routes/inventory.js';
+import { custom3dPrintingRouter } from './routes/custom3dPrinting.js';
 import { eventBroadcaster } from './services/events.js';
 import { openApiSpec } from './openapi.js';
 import { connectToDatabase, isMongoConnected } from './config/database.js';
@@ -148,6 +149,7 @@ const routeBindings = [
   ['/customers', customersRouter],
   ['/staff', staffRouter],
   ['/inventory', inventoryRouter],
+  ['/custom-3d-printing', custom3dPrintingRouter],
 ] as const;
 
 routeBindings.forEach(([prefix, router]) => {
@@ -170,6 +172,10 @@ app.use('/api/admin/analytics', analyticsRouter);
 app.use('/api/admin/customers', customersRouter);
 app.use('/api/admin/staff', staffRouter);
 app.use('/api/admin/inventory', inventoryRouter);
+app.use('/api/admin/custom-3d-printing', (req, res, next) => {
+  req.url = `/admin${req.url === '/' ? '/orders' : req.url}`;
+  custom3dPrintingRouter(req, res, next);
+});
 app.use('/api/admin/dashboard', (req, res, next) => {
   req.url = '/admin/stats';
   settingsRouter(req, res, next);

@@ -34,7 +34,10 @@ export const CheckoutPage: React.FC = () => {
   const { user } = useAuth();
   const {
     items,
+    customItems,
     subtotal,
+    productSubtotal,
+    customPrintSubtotal,
     appliedCoupon,
     discountAmount,
     shippingFee: baseShippingFee,
@@ -181,7 +184,7 @@ export const CheckoutPage: React.FC = () => {
     setPostalCode(addr.postal_code);
   }
 
-  if (items.length === 0 && !confirmedOrder) {
+  if (items.length === 0 && customItems.length === 0 && !confirmedOrder) {
     return (
       <div className="bg-[#eaeded] min-h-screen py-12 text-center">
         <div className="max-w-md mx-auto bg-white p-8 rounded-lg shadow-sm border border-gray-200">
@@ -199,10 +202,10 @@ export const CheckoutPage: React.FC = () => {
     );
   }
 
-  // Calculate final amounts
+  // Calculate final amounts (matching server billing engine rounding)
   const codFee = paymentMethod === 'cod' ? 40 : 0;
   const shippingFee = baseShippingFee + codFee;
-  const finalPayable = Math.max(0, subtotal - discountAmount + shippingFee);
+  const finalPayable = Math.round((Math.max(0, subtotal - discountAmount + shippingFee) + Number.EPSILON) * 100) / 100;
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -255,6 +258,15 @@ export const CheckoutPage: React.FC = () => {
         customer_phone: customerPhone.trim(),
         shipping_address: shippingAddress,
         items: items.map(i => ({ product_id: i.product_id, quantity: i.quantity })),
+        custom_items: customItems.map(c => ({
+          custom_order_id: c.custom_order_id,
+          stlFileId: c.stl_file_id,
+          material: 'PLA',
+          infill: c.infill,
+          layerHeight: c.layer_height,
+          printQuality: c.print_quality,
+          quantity: c.quantity
+        })),
         coupon_code: appliedCoupon?.code,
         payment_method: paymentMethod,
         utr_number: paymentMethod === 'upi_qr' ? utrNumber.trim() : undefined,
@@ -1142,20 +1154,36 @@ export const CheckoutPage: React.FC = () => {
           {/* Right Column: Order Review Box (4 cols) */}
           <div className="lg:col-span-4 bg-white p-5 rounded-lg shadow-sm border border-gray-200 space-y-4">
             <h3 className="font-bold text-sm text-gray-900 border-b border-gray-100 pb-2">
-              Order Items ({items.length})
+              Order Items ({items.length + customItems.length})
             </h3>
 
             {/* Compact items list */}
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               {items.map((i) => (
-                <div key={i.product_id} className="flex justify-between items-center text-xs">
+                <div key={`p-${i.product_id}`} className="flex justify-between items-center text-xs">
                   <div className="flex items-center space-x-2 truncate">
                     <img src={i.image_url} alt={i.name} className="w-8 h-8 object-contain shrink-0 rounded bg-gray-50 border" />
                     <span className="truncate text-gray-700">{i.name}</span>
                     <span className="text-gray-400 text-[10px]">x{i.quantity}</span>
                   </div>
                   <span className="font-bold text-gray-900 shrink-0 ml-2">
-                    ₹{(i.price * i.quantity).toLocaleString('en-IN')}
+                    ₹{(Math.round(i.price * i.quantity * 100) / 100).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
+
+              {customItems.map((c) => (
+                <div key={`c-${c.custom_order_id}`} className="flex justify-between items-start text-xs bg-amber-50/70 p-2 rounded border border-amber-200/70">
+                  <div className="min-w-0 pr-2">
+                    <div className="font-semibold text-gray-900 truncate">
+                      3D Print: {c.original_file_name}
+                    </div>
+                    <div className="text-[10px] text-gray-600">
+                      PLA • {c.infill}% infill • {c.layer_height}mm • {c.estimated_weight}g × {c.quantity}
+                    </div>
+                  </div>
+                  <span className="font-bold text-amber-900 shrink-0">
+                    ₹{c.printing_subtotal.toLocaleString('en-IN')}
                   </span>
                 </div>
               ))}
@@ -1163,6 +1191,18 @@ export const CheckoutPage: React.FC = () => {
 
             {/* Calculations Breakdown */}
             <div className="space-y-2 pt-3 border-t border-gray-100 text-xs text-gray-700">
+              {items.length > 0 && customItems.length > 0 && (
+                <>
+                  <div className="flex justify-between text-gray-500">
+                    <span>Products Subtotal:</span>
+                    <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between text-amber-800">
+                    <span>3D Printing Subtotal:</span>
+                    <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between">
                 <span>Subtotal:</span>
                 <span>₹{subtotal.toLocaleString('en-IN')}</span>

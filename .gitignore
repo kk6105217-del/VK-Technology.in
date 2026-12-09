@@ -36,6 +36,8 @@ data/
 # Test outputs
 playwright-report/
 test-results/
+storage/
+server/storage/
 
 # Logs & Debug
 npm-debug.log*

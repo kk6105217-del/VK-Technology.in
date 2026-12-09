@@ -98,6 +98,89 @@ export interface CartItem {
   total: number;
 }
 
+export interface CustomPrintDimensions {
+  xMm: number;
+  yMm: number;
+  zMm: number;
+  volumeCm3?: number;
+  triangleCount?: number;
+}
+
+export type CustomPrintInfill = 10 | 15 | 20 | 25 | 30 | 50 | 75 | 100;
+export type CustomPrintLayerHeight = 0.12 | 0.16 | 0.20 | 0.28;
+export type CustomPrintQuality = 'Draft' | 'Standard' | 'High Quality';
+
+export interface CustomPrintCartItem {
+  custom_order_id: string;
+  stl_file_id: string;
+  stl_file_url: string;
+  original_file_name: string;
+  file_size: number;
+  dimensions: CustomPrintDimensions;
+  material: 'PLA';
+  infill: CustomPrintInfill;
+  layer_height: CustomPrintLayerHeight;
+  print_quality: CustomPrintQuality;
+  estimated_weight: number;
+  estimated_print_time_minutes: number;
+  rate_per_gram: number;
+  quantity: number;
+  printing_subtotal: number;
+}
+
+export type CustomPrintOrderStatus =
+  | 'Pending'
+  | 'Under Review'
+  | 'Quotation Approved'
+  | 'Payment Pending'
+  | 'Printing'
+  | 'Quality Check'
+  | 'Ready for Dispatch'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Rejected';
+
+export interface CustomPrintingOrderRecord {
+  orderId: string;
+  linkedOrderId?: number | null;
+  linkedOrderNumber?: string | null;
+  userId?: number | null;
+  guestId?: string | null;
+  customerName: string;
+  customerEmail?: string | null;
+  customerPhone: string;
+  stlFileId: string;
+  stlFileUrl: string;
+  originalFileName: string;
+  fileSize: number;
+  dimensions: CustomPrintDimensions;
+  material: 'PLA';
+  infill: number;
+  layerHeight: number;
+  printQuality: string;
+  estimatedWeight: number;
+  estimatedPrintTimeMinutes?: number;
+  slicerEngine?: string;
+  ratePerGram: number;
+  quantity: number;
+  printingSubtotal: number;
+  shippingCharge: number;
+  finalTotal: number;
+  paymentStatus: string;
+  orderStatus: CustomPrintOrderStatus;
+  adminNotes?: string;
+  internalCostEstimate?: {
+    filamentCost: number;
+    electricityCost: number;
+    wastageCost: number;
+    machineCost: number;
+    totalProductionCost: number;
+    estimatedProfit: number;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Coupon {
   id: number;
   code: string;

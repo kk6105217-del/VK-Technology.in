@@ -9,7 +9,9 @@ import {
   Banner,
   StoreSettings,
   Address,
-  UpiPayment
+  UpiPayment,
+  CustomPrintCartItem,
+  CustomPrintingOrderRecord
 } from '../types';
 import {
   FALLBACK_CATEGORIES,
@@ -86,7 +88,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       headers,
     });
   } catch (networkErr: any) {
-    throw new Error(networkErr?.message || 'Network connection failed');
+    const netErr: any = new Error(networkErr?.message || 'Network connection failed');
+    netErr.isNetworkError = true;
+    throw netErr;
   }
 
   if (!response.ok) {
@@ -102,7 +106,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
         }
       } catch {}
     }
-    throw new Error(errorMsg);
+    const apiErr: any = new Error(errorMsg);
+    apiErr.status = response.status;
+    throw apiErr;
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -829,66 +835,123 @@ export const api = {
     },
   },
 
-  // Cart
+  // Cart (Unified SQLite + MongoDB with Custom 3D Printing support)
   cart: {
     get: async () => {
       try {
-        const res = await request<{ items: CartItem[]; subtotal: number; count: number }>('/cart');
-        if (res && Array.isArray(res.items)) return res;
-        return getLocalCart();
-      } catch (err) {
-        return getLocalCart();
+        const res = await request<{
+          items: CartItem[];
+          custom_items?: CustomPrintCartItem[];
+          subtotal: number;
+          product_subtotal?: number;
+          custom_print_subtotal?: number;
+          item_count?: number;
+          count?: number;
+          shipping_fee?: number;
+        }>('/cart');
+        if (res && Array.isArray(res.items)) {
+          return {
+            items: res.items,
+            custom_items: Array.isArray(res.custom_items) ? res.custom_items : [],
+            subtotal: Number(res.subtotal || 0),
+            product_subtotal: Number(res.product_subtotal ?? res.subtotal ?? 0),
+            custom_print_subtotal: Number(res.custom_print_subtotal || 0),
+            count: Number(res.item_count ?? res.count ?? 0),
+            shipping_fee: Number(res.shipping_fee ?? 0)
+          };
+        }
+        const local = getLocalCart();
+        return { ...local, custom_items: [], product_subtotal: local.subtotal, custom_print_subtotal: 0, shipping_fee: 0 };
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
+        const local = getLocalCart();
+        return { ...local, custom_items: [], product_subtotal: local.subtotal, custom_print_subtotal: 0, shipping_fee: 0 };
       }
     },
     addItem: async (productId: number, quantity: number = 1) => {
       try {
-        return await request<{ message: string }>('/cart/items', {
+        return await request<any>('/cart/items', {
           method: 'POST',
           body: JSON.stringify({ product_id: productId, quantity })
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
         addLocalCartItem(productId, quantity);
         return { message: 'Item added to cart' };
       }
     },
     updateQuantity: async (productId: number, quantity: number) => {
       try {
-        return await request<{ message: string }>(`/cart/items/${productId}`, {
+        return await request<any>(`/cart/items/${productId}`, {
           method: 'PUT',
           body: JSON.stringify({ quantity })
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
         updateLocalCartQuantity(productId, quantity);
         return { message: 'Cart updated' };
       }
     },
     removeItem: async (productId: number) => {
       try {
-        return await request<{ message: string }>(`/cart/items/${productId}`, {
+        return await request<any>(`/cart/items/${productId}`, {
           method: 'DELETE'
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
         removeLocalCartItem(productId);
         return { message: 'Item removed from cart' };
       }
     },
+    addCustomItem: async (payload: {
+      stlFileId: string;
+      material?: 'PLA';
+      infill: number;
+      layerHeight: number;
+      printQuality: string;
+      quantity: number;
+    }) =>
+      request<any>('/cart/custom-items', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, material: 'PLA' })
+      }),
+    updateCustomItem: async (
+      customOrderId: string,
+      payload: {
+        infill?: number;
+        layerHeight?: number;
+        printQuality?: string;
+        quantity?: number;
+      }
+    ) =>
+      request<any>(`/cart/custom-items/${encodeURIComponent(customOrderId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }),
+    removeCustomItem: async (customOrderId: string) =>
+      request<any>(`/cart/custom-items/${encodeURIComponent(customOrderId)}`, {
+        method: 'DELETE'
+      }),
     clear: async () => {
       try {
-        return await request<{ message: string }>('/cart/clear', {
+        clearLocalCart();
+        return await request<any>('/cart/clear', {
           method: 'DELETE'
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
         clearLocalCart();
-        return { message: 'Cart cleared' };
+        return { message: 'Cart cleared', items: [], custom_items: [], subtotal: 0, item_count: 0 };
       }
     },
     sync: async (guestId: string, items: { product_id: number; quantity: number }[]) => {
       try {
-        return await request<{ message: string }>('/cart/sync', {
+        return await request<any>('/cart/sync', {
           method: 'POST',
-          body: JSON.stringify({ guest_id: guestId, items })
+          body: JSON.stringify({ guestId, items })
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) throw err;
         return { message: 'Cart synced' };
       }
     },
@@ -923,6 +986,7 @@ export const api = {
           order: {
             id: number;
             order_number: string;
+            subtotal?: number;
             total_amount: number;
             payment_method: string;
             payment_status: string;
@@ -935,7 +999,10 @@ export const api = {
           method: 'POST',
           body: JSON.stringify(orderData)
         });
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status && err.status < 500) {
+          throw err;
+        }
         const orderNumber = `VKT-${Date.now().toString().slice(-6)}`;
         const localOrder: Order = {
           id: Date.now(),
@@ -1573,5 +1640,231 @@ export const api = {
       if (params.adminEmail) q.append('adminEmail', params.adminEmail);
       return request<{ auditLogs: any[] }>(`/database/audit-logs?${q.toString()}`);
     }
+  },
+
+  // Custom 3D Printing Service (PLA @ ₹10/g default, Live Slicer & Protected STL Storage)
+  custom3dPrinting: {
+    getConfig: async () =>
+      request<{
+        material: 'PLA';
+        supportedMaterials: ['PLA'];
+        infillOptions: number[];
+        layerHeightOptions: number[];
+        printQualityOptions: string[];
+        ratePerGram: number;
+        minimumOrderCharge: number;
+        maxUploadSizeBytes: number;
+        maxUploadSizeMb: number;
+        plaDensityGPerCm3: number;
+        printerProfile: {
+          profileName: string;
+          nozzleDiameterMm: number;
+          filamentDiameterMm: number;
+        };
+        shippingPolicy: {
+          calculatedSeparately: boolean;
+          standardShippingFee: number;
+          freeThreshold?: number;
+          freeShippingThreshold?: number;
+          codFee: number;
+        };
+      }>('/custom-3d-printing/config'),
+
+    uploadStl: (
+      file: File,
+      config: { material: 'PLA'; infill: number; layerHeight: number; printQuality: string; quantity: number },
+      onProgress?: (percent: number) => void
+    ) =>
+      new Promise<{
+        fileId: string;
+        stlFileUrl: string;
+        originalFileName: string;
+        sanitizedFileName: string;
+        fileSize: number;
+        format: 'binary' | 'ascii';
+        dimensions: { xMm: number; yMm: number; zMm: number; volumeCm3?: number; triangleCount?: number };
+        sliceEstimate: any;
+        quotation: {
+          material: 'PLA';
+          estimatedWeightPerPieceGrams: number;
+          quantity: number;
+          totalEstimatedWeightGrams: number;
+          ratePerGram: number;
+          unitPrintingPrice: number;
+          printingSubtotal: number;
+          minimumOrderCharge: number;
+        };
+      }>((resolve, reject) => {
+        const formData = new FormData();
+        formData.append('stlFile', file);
+        formData.append('material', 'PLA');
+        formData.append('infill', String(config.infill));
+        formData.append('layerHeight', String(config.layerHeight));
+        formData.append('printQuality', config.printQuality);
+        formData.append('quantity', String(config.quantity));
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${API_BASE}/custom-3d-printing/upload-stl`);
+
+        const token = getAuthToken();
+        const guestId = getGuestId();
+        if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.setRequestHeader('x-guest-id', guestId);
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && onProgress) {
+            onProgress(Math.round((ev.loaded / ev.total) * 100));
+          }
+        };
+
+        xhr.onload = () => {
+          try {
+            const parsed = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300) {
+              if (onProgress) onProgress(100);
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed?.error || `STL upload failed (${xhr.status})`));
+            }
+          } catch {
+            reject(new Error(`STL upload failed (${xhr.status})`));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error while uploading STL file.'));
+        xhr.send(formData);
+      }),
+
+    quote: async (payload: {
+      fileId: string;
+      material?: 'PLA';
+      infill: number;
+      layerHeight: number;
+      printQuality: string;
+      quantity: number;
+    }) =>
+      request<{
+        fileId: string;
+        sliceEstimate: any;
+        quotation: {
+          material: 'PLA';
+          estimatedWeightPerPieceGrams: number;
+          quantity: number;
+          totalEstimatedWeightGrams: number;
+          ratePerGram: number;
+          unitPrintingPrice: number;
+          printingSubtotal: number;
+          minimumOrderCharge: number;
+        };
+        shippingCalculatedSeparately: boolean;
+      }>('/custom-3d-printing/quote', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, material: 'PLA' })
+      }),
+
+    fetchStlBuffer: async (stlFileId: string, isAdminEndpoint = false): Promise<ArrayBuffer> => {
+      const token = getAuthToken();
+      const guestId = getGuestId();
+      const headers: Record<string, string> = { 'x-guest-id': guestId };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const endpoint = isAdminEndpoint
+        ? `${API_BASE}/custom-3d-printing/admin/files/${encodeURIComponent(stlFileId)}`
+        : `${API_BASE}/custom-3d-printing/files/${encodeURIComponent(stlFileId)}`;
+
+      const resp = await fetch(endpoint, { headers, cache: 'no-store' });
+      if (!resp.ok) {
+        let msg = `Failed to load 3D STL file (${resp.status})`;
+        try {
+          const j = await resp.json();
+          if (j?.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      return resp.arrayBuffer();
+    },
+
+    deleteFile: async (fileId: string) =>
+      request<{ message: string; fileId: string }>(`/custom-3d-printing/files/${encodeURIComponent(fileId)}`, {
+        method: 'DELETE'
+      }),
+
+    getMyOrders: async () =>
+      request<{ orders: CustomPrintingOrderRecord[] }>('/custom-3d-printing/orders'),
+
+    adminGetOrders: async (params: { status?: string; search?: string } = {}) => {
+      const q = new URLSearchParams();
+      if (params.status && params.status !== 'all') q.append('status', params.status);
+      if (params.search) q.append('search', params.search);
+      return request<{ orders: CustomPrintingOrderRecord[]; statuses: string[] }>(
+        `/custom-3d-printing/admin/orders?${q.toString()}`
+      );
+    },
+
+    adminUpdateOrder: async (
+      orderId: string,
+      data: {
+        orderStatus?: string;
+        paymentStatus?: string;
+        shippingCharge?: number;
+        estimatedWeight?: number;
+        ratePerGram?: number;
+        quantity?: number;
+        printingSubtotal?: number;
+        adminNotes?: string;
+      }
+    ) =>
+      request<{ message: string; order: CustomPrintingOrderRecord }>(
+        `/custom-3d-printing/admin/orders/${encodeURIComponent(orderId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(data)
+        }
+      ),
+
+    adminApproveOrder: async (orderId: string, data: { shippingCharge?: number; printingSubtotal?: number; adminNotes?: string } = {}) =>
+      request<{ message: string; order: CustomPrintingOrderRecord }>(
+        `/custom-3d-printing/admin/orders/${encodeURIComponent(orderId)}/approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify(data)
+        }
+      ),
+
+    adminRejectOrder: async (orderId: string, adminNotes?: string) =>
+      request<{ message: string; order: CustomPrintingOrderRecord }>(
+        `/custom-3d-printing/admin/orders/${encodeURIComponent(orderId)}/reject`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ adminNotes })
+        }
+      ),
+
+    adminGetSettings: async () =>
+      request<{
+        settings: {
+          ratePerGram: number;
+          plaDensityGPerCm3: number;
+          printerProfile: any;
+          internalCosts: {
+            plaCostPerGram: number;
+            electricityCostPerHour: number;
+            wastagePercent: number;
+            machineCostPerHour: number;
+          };
+        };
+        auditLogs: any[];
+      }>('/custom-3d-printing/admin/settings'),
+
+    adminUpdateSettings: async (data: {
+      ratePerGram?: number;
+      plaDensityGPerCm3?: number;
+      printerProfile?: any;
+      internalCosts?: any;
+    }) =>
+      request<{ message: string; settings: any }>('/custom-3d-printing/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify(data)
+      })
   }
 };

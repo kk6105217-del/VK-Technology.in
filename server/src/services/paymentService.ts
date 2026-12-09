@@ -106,12 +106,16 @@ export class PaymentService {
     });
     await order.save();
 
-    // Confirm inventory sale
-    const reservationItems = order.items.map((it) => ({
-      productId: it.product_id,
-      quantity: it.quantity,
-    }));
-    await InventoryService.confirmSale(reservationItems, order.order_number);
+    // Confirm inventory sale (standard catalog products only; skip custom 3D printing items)
+    const reservationItems = order.items
+      .filter((it) => Boolean(it.product_id) && it.item_type !== 'custom_3d_print')
+      .map((it) => ({
+        productId: Number(it.product_id),
+        quantity: it.quantity,
+      }));
+    if (reservationItems.length > 0) {
+      await InventoryService.confirmSale(reservationItems, order.order_number);
+    }
 
     // Notify clients of updated order
     MongoSyncService.notifyOrderChange('ORDER_STATUS_CHANGED', order.toObject());

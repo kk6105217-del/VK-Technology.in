@@ -6,6 +6,7 @@ import {
   Layers,
   Boxes,
   ShoppingBag,
+  Box,
   Tag,
   Image as ImageIcon,
   MessageSquare,
@@ -125,6 +126,7 @@ export const AdminLayout: React.FC = () => {
         { name: 'Products', path: '/admin/products', icon: Package },
         { name: 'Categories', path: '/admin/categories', icon: Layers },
         { name: 'Orders', path: '/admin/orders', icon: ShoppingBag, badge: badges.pendingOrders },
+        { name: 'Custom 3D Printing', path: '/admin/custom-3d-printing', icon: Box },
         { name: 'Inventory & Stock', path: '/admin/inventory', icon: Boxes, badge: badges.lowStock, badgeColor: 'bg-red-500' },
       ]
     },

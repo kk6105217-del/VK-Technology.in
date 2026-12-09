@@ -1,21 +1,111 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { CartItem, Coupon, Product } from '../types';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo
+} from 'react';
+import { CartItem, Coupon, Product, CustomPrintCartItem } from '../types';
 import { api, getGuestId } from '../services/api';
 import { useAuth } from './AuthContext';
 import { useCatalogSync } from '../hooks/useCatalogSync';
 
+function roundCurrency(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+export function calculateClientBilling(
+  items: CartItem[],
+  customItems: CustomPrintCartItem[],
+  appliedCoupon: Coupon | null
+) {
+  const productSubtotal = roundCurrency(
+    items.reduce((sum, item) => sum + roundCurrency(Number(item.price || 0) * Math.max(1, Number(item.quantity || 1))), 0)
+  );
+  const customPrintSubtotal = roundCurrency(
+    customItems.reduce(
+      (sum, c) =>
+        sum +
+        roundCurrency(
+          Number(c.estimated_weight || 0) * Number(c.rate_per_gram || 10) * Math.max(1, Number(c.quantity || 1))
+        ),
+      0
+    )
+  );
+
+  const subtotal = roundCurrency(productSubtotal + customPrintSubtotal);
+
+  let discountAmount = 0;
+  let couponEligible = false;
+  if (appliedCoupon && subtotal > 0) {
+    const minOrder = Number(appliedCoupon.min_order_value || 0);
+    if (subtotal >= minOrder) {
+      couponEligible = true;
+      if (appliedCoupon.discount_type === 'percentage') {
+        discountAmount = (subtotal * Number(appliedCoupon.discount_value || 0)) / 100;
+        if (appliedCoupon.max_discount_amount && discountAmount > Number(appliedCoupon.max_discount_amount)) {
+          discountAmount = Number(appliedCoupon.max_discount_amount);
+        }
+      } else {
+        discountAmount = Number(appliedCoupon.discount_value || 0);
+      }
+      discountAmount = roundCurrency(Math.min(subtotal, Math.max(0, discountAmount)));
+    }
+  }
+
+  const shippingFee = subtotal > 0 ? (subtotal >= 999 ? 0 : 60) : 0;
+  const totalAmount = roundCurrency(Math.max(0, subtotal - discountAmount + shippingFee));
+
+  return {
+    productSubtotal,
+    customPrintSubtotal,
+    subtotal,
+    discountAmount,
+    couponEligible,
+    shippingFee,
+    totalAmount
+  };
+}
+
 interface CartContextType {
   items: CartItem[];
+  customItems: CustomPrintCartItem[];
   subtotal: number;
+  productSubtotal: number;
+  customPrintSubtotal: number;
   count: number;
   appliedCoupon: Coupon | null;
+  couponEligible: boolean;
   discountAmount: number;
   shippingFee: number;
   totalAmount: number;
   isLoading: boolean;
+  pendingKeys: string[];
   addToCart: (product: Product, quantity?: number) => Promise<void>;
   updateQuantity: (productId: number, quantity: number) => Promise<void>;
   removeFromCart: (productId: number) => Promise<void>;
+  addCustomPrintToCart: (payload: {
+    stlFileId: string;
+    material?: 'PLA';
+    infill: number;
+    layerHeight: number;
+    printQuality: string;
+    quantity: number;
+  }) => Promise<void>;
+  updateCustomPrintItem: (
+    customOrderId: string,
+    payload: {
+      infill?: number;
+      layerHeight?: number;
+      printQuality?: string;
+      quantity?: number;
+    }
+  ) => Promise<void>;
+  removeCustomPrintItem: (customOrderId: string) => Promise<void>;
   clearCart: () => Promise<void>;
   applyCoupon: (code: string) => Promise<void>;
   removeCoupon: () => void;
@@ -23,104 +113,257 @@ interface CartContextType {
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
+const COUPON_STORAGE_KEY = 'vk_applied_coupon';
+
+function loadStoredCoupon(): Coupon | null {
+  try {
+    const raw = localStorage.getItem(COUPON_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const [items, setItems] = useState<CartItem[]>([]);
-  const [subtotal, setSubtotal] = useState<number>(0);
-  const [count, setCount] = useState<number>(0);
-  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [customItems, setCustomItems] = useState<CustomPrintCartItem[]>([]);
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(() => loadStoredCoupon());
+  const [isLoading, setIsLoading] = useState(true);
+  const [pendingKeys, setPendingKeys] = useState<string[]>([]);
 
-  const refreshCart = async () => {
-    try {
-      setIsLoading(true);
-      const res = await api.cart.get();
-      setItems(res.items || []);
-      setSubtotal(res.subtotal || 0);
-      setCount(res.count || 0);
-    } catch (err) {
-      console.error('Error fetching cart:', err);
-    } finally {
-      setIsLoading(false);
+  const fetchSeqRef = useRef(0);
+  const prevUserIdRef = useRef<number | null>(user?.id ?? null);
+  const itemsRef = useRef<CartItem[]>([]);
+  itemsRef.current = items;
+
+  const applyServerCartPayload = useCallback((data: any, seq?: number) => {
+    if (seq !== undefined && seq < fetchSeqRef.current) {
+      return; // Ignore stale out-of-order response
     }
-  };
+    const nextItems: CartItem[] = Array.isArray(data?.items)
+      ? data.items.map((it: any) => ({
+          ...it,
+          price: roundCurrency(Number(it.price || 0)),
+          quantity: Math.max(1, Math.floor(Number(it.quantity || 1))),
+          total: roundCurrency(Number(it.total ?? Number(it.price || 0) * Number(it.quantity || 1)))
+        }))
+      : [];
+    const nextCustom: CustomPrintCartItem[] = Array.isArray(data?.custom_items)
+      ? data.custom_items.map((c: any) => ({
+          ...c,
+          estimated_weight: Number(c.estimated_weight || 0),
+          rate_per_gram: Number(c.rate_per_gram || 10),
+          quantity: Math.max(1, Math.floor(Number(c.quantity || 1))),
+          printing_subtotal: roundCurrency(
+            Number(c.printing_subtotal ?? Number(c.estimated_weight || 0) * Number(c.rate_per_gram || 10) * Number(c.quantity || 1))
+          )
+        }))
+      : [];
 
+    setItems(nextItems);
+    setCustomItems(nextCustom);
+
+    if (nextItems.length === 0 && nextCustom.length === 0) {
+      setAppliedCoupon(null);
+      try {
+        localStorage.removeItem(COUPON_STORAGE_KEY);
+      } catch {}
+    }
+  }, []);
+
+  const refreshCart = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    try {
+      const data = await api.cart.get();
+      applyServerCartPayload(data, seq);
+    } catch (err) {
+      console.error('Failed to fetch cart:', err);
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, [applyServerCartPayload]);
+
+  // Initial load + guest-to-authenticated login synchronization
   useEffect(() => {
-    refreshCart();
-  }, [user]);
+    const prevUserId = prevUserIdRef.current;
+    const nextUserId = user?.id ?? null;
+    prevUserIdRef.current = nextUserId;
 
-  // Synchronize cart with real-time product price and stock modifications
-  useCatalogSync(() => {
+    if (!prevUserId && nextUserId) {
+      // Transitioned from guest -> logged in user: merge guest cart + current local items on server
+      const seq = ++fetchSeqRef.current;
+      const fallbackItems = itemsRef.current.map((i) => ({ product_id: i.product_id, quantity: i.quantity }));
+      api.cart
+        .sync(getGuestId(), fallbackItems)
+        .then((res) => {
+          if (res && Array.isArray(res.items)) {
+            applyServerCartPayload(res, seq);
+          } else {
+            return refreshCart();
+          }
+        })
+        .catch(() => refreshCart());
+      return;
+    }
+
     refreshCart();
-  });
+  }, [user?.id, applyServerCartPayload, refreshCart]);
+
+  // Keep cart accurate when admin edits product prices or archives/deletes products
+  useCatalogSync((event) => {
+    if (
+      event?.type === 'PRODUCT_UPDATED' ||
+      event?.type === 'PRODUCT_DELETED' ||
+      event?.type === 'PRODUCT_PERMANENTLY_DELETED' ||
+      event?.type === 'PRODUCT_STOCK_UPDATED'
+    ) {
+      refreshCart();
+    }
+  }, [refreshCart]);
+
+  const runMutationWithKey = useCallback(async (key: string, action: () => Promise<any>) => {
+    setPendingKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    const seq = ++fetchSeqRef.current;
+    try {
+      const res = await action();
+      if (res && Array.isArray(res.items)) {
+        applyServerCartPayload(res, seq);
+      } else {
+        const fresh = await api.cart.get();
+        applyServerCartPayload(fresh, seq);
+      }
+    } finally {
+      setPendingKeys((prev) => prev.filter((k) => k !== key));
+    }
+  }, [applyServerCartPayload]);
 
   const addToCart = async (product: Product, quantity: number = 1) => {
-    await api.cart.addItem(product.id, quantity);
-    await refreshCart();
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    await runMutationWithKey(`prod:${product.id}`, () => api.cart.addItem(product.id, safeQty));
   };
 
   const updateQuantity = async (productId: number, quantity: number) => {
-    await api.cart.updateQuantity(productId, quantity);
-    await refreshCart();
+    const safeQty = Math.floor(Number(quantity));
+    if (safeQty <= 0) {
+      await removeFromCart(productId);
+      return;
+    }
+    await runMutationWithKey(`prod:${productId}`, () => api.cart.updateQuantity(productId, safeQty));
   };
 
   const removeFromCart = async (productId: number) => {
-    await api.cart.removeItem(productId);
-    await refreshCart();
+    await runMutationWithKey(`prod:${productId}`, () => api.cart.removeItem(productId));
+  };
+
+  const addCustomPrintToCart = async (payload: {
+    stlFileId: string;
+    material?: 'PLA';
+    infill: number;
+    layerHeight: number;
+    printQuality: string;
+    quantity: number;
+  }) => {
+    await runMutationWithKey(`custom:add:${payload.stlFileId}`, () =>
+      api.cart.addCustomItem({ ...payload, material: 'PLA' })
+    );
+  };
+
+  const updateCustomPrintItem = async (
+    customOrderId: string,
+    payload: {
+      infill?: number;
+      layerHeight?: number;
+      printQuality?: string;
+      quantity?: number;
+    }
+  ) => {
+    await runMutationWithKey(`custom:${customOrderId}`, () =>
+      api.cart.updateCustomItem(customOrderId, payload)
+    );
+  };
+
+  const removeCustomPrintItem = async (customOrderId: string) => {
+    await runMutationWithKey(`custom:${customOrderId}`, () =>
+      api.cart.removeCustomItem(customOrderId)
+    );
   };
 
   const clearCart = async () => {
+    const seq = ++fetchSeqRef.current;
     await api.cart.clear();
-    setAppliedCoupon(null);
-    await refreshCart();
+    if (seq >= fetchSeqRef.current) {
+      setItems([]);
+      setCustomItems([]);
+      setAppliedCoupon(null);
+      try {
+        localStorage.removeItem(COUPON_STORAGE_KEY);
+      } catch {}
+    }
   };
 
+  const billing = useMemo(
+    () => calculateClientBilling(items, customItems, appliedCoupon),
+    [items, customItems, appliedCoupon]
+  );
+
+  const count = useMemo(
+    () =>
+      items.reduce((sum, item) => sum + item.quantity, 0) +
+      customItems.reduce((sum, c) => sum + c.quantity, 0),
+    [items, customItems]
+  );
+
   const applyCoupon = async (code: string) => {
-    const res = await api.coupons.validate(code, subtotal);
-    if (res && res.valid && res.coupon) {
-      setAppliedCoupon(res.coupon);
-    } else {
-      throw new Error((res as any)?.error || 'Invalid or expired coupon code.');
-    }
+    const res = await api.coupons.validate(code, billing.subtotal);
+    const c = res.coupon;
+    const couponObj: Coupon = {
+      id: c.id,
+      code: c.code,
+      description: c.description,
+      discount_type: c.discount_type as 'percentage' | 'fixed',
+      discount_value: Number(c.discount_value || 0),
+      min_order_value: Number(c.min_order_value || 0),
+      max_discount_amount: c.max_discount_amount !== null && c.max_discount_amount !== undefined ? Number(c.max_discount_amount) : null,
+      discount_amount: Number(c.discount_amount || 0)
+    };
+    setAppliedCoupon(couponObj);
+    try {
+      localStorage.setItem(COUPON_STORAGE_KEY, JSON.stringify(couponObj));
+    } catch {}
   };
 
   const removeCoupon = () => {
     setAppliedCoupon(null);
+    try {
+      localStorage.removeItem(COUPON_STORAGE_KEY);
+    } catch {}
   };
-
-  // Re-calculate discounts and shipping
-  let discountAmount = 0;
-  if (appliedCoupon) {
-    if (appliedCoupon.discount_type === 'percentage') {
-      discountAmount = (subtotal * appliedCoupon.discount_value) / 100;
-      if (appliedCoupon.max_discount_amount && discountAmount > appliedCoupon.max_discount_amount) {
-        discountAmount = appliedCoupon.max_discount_amount;
-      }
-    } else {
-      discountAmount = appliedCoupon.discount_value;
-    }
-    discountAmount = Math.min(subtotal, discountAmount);
-  }
-
-  const freeShippingThreshold = 999;
-  const shippingFee = subtotal >= freeShippingThreshold || subtotal === 0 ? 0 : 60;
-  const totalAmount = Math.max(0, subtotal - discountAmount + shippingFee);
 
   return (
     <CartContext.Provider
       value={{
         items,
-        subtotal,
+        customItems,
+        subtotal: billing.subtotal,
+        productSubtotal: billing.productSubtotal,
+        customPrintSubtotal: billing.customPrintSubtotal,
         count,
         appliedCoupon,
-        discountAmount,
-        shippingFee,
-        totalAmount,
+        couponEligible: billing.couponEligible,
+        discountAmount: billing.discountAmount,
+        shippingFee: billing.shippingFee,
+        totalAmount: billing.totalAmount,
         isLoading,
+        pendingKeys,
         addToCart,
         updateQuantity,
         removeFromCart,
+        addCustomPrintToCart,
+        updateCustomPrintItem,
+        removeCustomPrintItem,
         clearCart,
         applyCoupon,
         removeCoupon,
@@ -132,10 +375,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
-export const useCart = () => {
+export function useCart() {
   const context = useContext(CartContext);
   if (!context) {
     throw new Error('useCart must be used within a CartProvider');
   }
   return context;
-};
+}

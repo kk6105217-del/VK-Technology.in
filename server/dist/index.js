@@ -31,6 +31,7 @@ const bulkOrders_js_1 = require("./routes/bulkOrders.js");
 const customers_js_1 = require("./routes/customers.js");
 const staff_js_1 = require("./routes/staff.js");
 const inventory_js_1 = require("./routes/inventory.js");
+const custom3dPrinting_js_1 = require("./routes/custom3dPrinting.js");
 const events_js_1 = require("./services/events.js");
 const openapi_js_1 = require("./openapi.js");
 const database_js_3 = require("./config/database.js");
@@ -147,6 +148,7 @@ const routeBindings = [
     ['/customers', customers_js_1.customersRouter],
     ['/staff', staff_js_1.staffRouter],
     ['/inventory', inventory_js_1.inventoryRouter],
+    ['/custom-3d-printing', custom3dPrinting_js_1.custom3dPrintingRouter],
 ];
 routeBindings.forEach(([prefix, router]) => {
     app.use(`/api${prefix}`, router);
@@ -167,6 +169,10 @@ app.use('/api/admin/analytics', analytics_js_1.analyticsRouter);
 app.use('/api/admin/customers', customers_js_1.customersRouter);
 app.use('/api/admin/staff', staff_js_1.staffRouter);
 app.use('/api/admin/inventory', inventory_js_1.inventoryRouter);
+app.use('/api/admin/custom-3d-printing', (req, res, next) => {
+    req.url = `/admin${req.url === '/' ? '/orders' : req.url}`;
+    (0, custom3dPrinting_js_1.custom3dPrintingRouter)(req, res, next);
+});
 app.use('/api/admin/dashboard', (req, res, next) => {
     req.url = '/admin/stats';
     (0, settings_js_1.settingsRouter)(req, res, next);

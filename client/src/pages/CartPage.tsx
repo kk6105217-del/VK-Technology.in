@@ -8,7 +8,9 @@ import {
   ShieldCheck,
   CheckCircle2,
   Tag,
-  AlertCircle
+  AlertCircle,
+  Box,
+  Sliders
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
@@ -17,14 +19,21 @@ export const CartPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     items,
+    customItems,
     subtotal,
+    productSubtotal,
+    customPrintSubtotal,
     count,
     appliedCoupon,
+    couponEligible,
     discountAmount,
     shippingFee,
     totalAmount,
+    pendingKeys,
     updateQuantity,
     removeFromCart,
+    updateCustomPrintItem,
+    removeCustomPrintItem,
     clearCart,
     applyCoupon,
     removeCoupon
@@ -36,6 +45,47 @@ export const CartPage: React.FC = () => {
   const [couponError, setCouponError] = useState('');
   const [couponSuccess, setCouponSuccess] = useState('');
   const [applyingCoupon, setApplyingCoupon] = useState(false);
+  const [cartActionError, setCartActionError] = useState('');
+
+  const handleSafeProductQty = async (productId: number, nextQty: number) => {
+    setCartActionError('');
+    try {
+      await updateQuantity(productId, nextQty);
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to update item quantity.');
+    }
+  };
+
+  const handleSafeProductRemove = async (productId: number) => {
+    setCartActionError('');
+    try {
+      await removeFromCart(productId);
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to remove item.');
+    }
+  };
+
+  const handleSafeCustomQty = async (customOrderId: string, nextQty: number) => {
+    setCartActionError('');
+    try {
+      if (nextQty <= 0) {
+        await removeCustomPrintItem(customOrderId);
+      } else {
+        await updateCustomPrintItem(customOrderId, { quantity: nextQty });
+      }
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to update custom 3D printing quantity.');
+    }
+  };
+
+  const handleSafeCustomRemove = async (customOrderId: string) => {
+    setCartActionError('');
+    try {
+      await removeCustomPrintItem(customOrderId);
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to remove custom 3D print.');
+    }
+  };
 
   const freeShippingThreshold = 999;
   const freeShippingDifference = Math.max(0, freeShippingThreshold - subtotal);
@@ -78,7 +128,7 @@ export const CartPage: React.FC = () => {
     await removeFromCart(item.product_id);
   };
 
-  if (items.length === 0) {
+  if (items.length === 0 && customItems.length === 0) {
     return (
       <div className="bg-[#eaeded] min-h-screen py-8 sm:py-12">
         <div className="max-w-4xl mx-auto px-4">
@@ -88,15 +138,21 @@ export const CartPage: React.FC = () => {
             </div>
             <h2 className="text-2xl font-bold text-gray-900">Your Shopping Cart is empty</h2>
             <p className="text-sm text-gray-500 max-w-md mx-auto">
-              Explore our range of Arduino boards, sensors, drone kits, and robotics components to start building your DIY project today.
+              Explore our range of Arduino boards, sensors, drone kits, or upload an STL file for Custom 3D Printing.
             </p>
-            <div className="pt-2">
+            <div className="pt-2 flex flex-wrap justify-center gap-3">
               <Link
                 to="/products"
                 className="inline-flex items-center space-x-2 bg-amber-400 hover:bg-amber-500 text-gray-950 font-bold px-6 py-3 rounded-md text-sm shadow transition"
               >
-                <span>Continue Shopping</span>
-                <ArrowRight size={16} />
+                <span>Browse Products</span>
+              </Link>
+              <Link
+                to="/custom-3d-printing"
+                className="inline-flex items-center space-x-2 bg-gray-900 hover:bg-gray-800 text-white font-bold px-6 py-3 rounded-md text-sm shadow transition"
+              >
+                <Box size={16} />
+                <span>Custom 3D Printing</span>
               </Link>
             </div>
           </div>
@@ -149,7 +205,16 @@ export const CartPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Cart Items Table */}
+            {/* Cart Items Header & Error Alert */}
+            {cartActionError && (
+              <div className="mb-3 bg-red-50 border border-red-200 text-red-700 text-xs p-3 rounded flex items-center space-x-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{cartActionError}</span>
+              </div>
+            )}
+
+            {/* Standard Store Products */}
+            {items.length > 0 && (
             <div className="divide-y divide-gray-200">
               {items.map((item) => (
                 <div key={item.product_id} className="py-4 flex flex-col sm:flex-row gap-4">
@@ -202,8 +267,9 @@ export const CartPage: React.FC = () => {
                       {/* Qty Box */}
                       <div className="flex items-center border border-gray-300 rounded overflow-hidden">
                         <button
-                          onClick={() => updateQuantity(item.product_id, item.quantity - 1)}
-                          className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 transition"
+                          onClick={() => handleSafeProductQty(item.product_id, item.quantity - 1)}
+                          disabled={pendingKeys.includes(`prod:${item.product_id}`)}
+                          className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 transition disabled:opacity-40"
                         >
                           -
                         </button>
@@ -211,8 +277,8 @@ export const CartPage: React.FC = () => {
                           {item.quantity}
                         </span>
                         <button
-                          onClick={() => updateQuantity(item.product_id, item.quantity + 1)}
-                          disabled={item.quantity >= item.stock_quantity}
+                          onClick={() => handleSafeProductQty(item.product_id, item.quantity + 1)}
+                          disabled={item.quantity >= item.stock_quantity || pendingKeys.includes(`prod:${item.product_id}`)}
                           className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 transition disabled:opacity-40"
                         >
                           +
@@ -222,8 +288,9 @@ export const CartPage: React.FC = () => {
                       <span className="text-gray-300">|</span>
 
                       <button
-                        onClick={() => removeFromCart(item.product_id)}
-                        className="text-red-600 hover:underline flex items-center space-x-1"
+                        onClick={() => handleSafeProductRemove(item.product_id)}
+                        disabled={pendingKeys.includes(`prod:${item.product_id}`)}
+                        className="text-red-600 hover:underline flex items-center space-x-1 disabled:opacity-40"
                       >
                         <Trash2 size={13} />
                         <span>Delete</span>
@@ -243,6 +310,124 @@ export const CartPage: React.FC = () => {
                 </div>
               ))}
             </div>
+            )}
+
+            {/* Dedicated Custom 3D Printing Orders Section */}
+            {customItems.length > 0 && (
+              <div className={items.length > 0 ? 'mt-6 pt-5 border-t-2 border-amber-200' : ''}>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center space-x-2">
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                      <Box size={13} className="mr-1.5" />
+                      Custom 3D Printing Orders ({customItems.length})
+                    </span>
+                    <span className="text-[11px] text-gray-500">PLA • ₹{customItems[0].rate_per_gram}/g • Shipping separate</span>
+                  </div>
+                  <Link
+                    to="/custom-3d-printing"
+                    className="text-xs text-vk-blue hover:underline font-semibold"
+                  >
+                    + Upload Another STL
+                  </Link>
+                </div>
+
+                <div className="divide-y divide-amber-100 bg-amber-50/40 rounded-lg border border-amber-200/80 px-4">
+                  {customItems.map((c) => {
+                    const totalWeight = Math.round(c.estimated_weight * c.quantity * 100) / 100;
+                    const busy = pendingKeys.includes(`custom:${c.custom_order_id}`);
+                    return (
+                      <div key={c.custom_order_id} className="py-4 flex flex-col sm:flex-row gap-4 justify-between">
+                        <div className="space-y-1.5 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-gray-900">{c.original_file_name}</span>
+                            <span className="text-[10px] font-mono bg-white border border-gray-200 px-1.5 py-0.5 rounded text-gray-600">
+                              ID: {c.custom_order_id}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-gray-600 pt-1">
+                            <div>
+                              <span className="text-gray-400">Material:</span>{' '}
+                              <strong className="text-gray-800">{c.material}</strong>
+                            </div>
+                            <div>
+                              <span className="text-gray-400">Dimensions:</span>{' '}
+                              <strong className="text-gray-800">
+                                {c.dimensions.xMm}×{c.dimensions.yMm}×{c.dimensions.zMm} mm
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-gray-400">Settings:</span>{' '}
+                              <strong className="text-gray-800">
+                                {c.infill}% infill • {c.layer_height}mm • {c.print_quality}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-gray-400">Est. Weight:</span>{' '}
+                              <strong className="text-gray-800">
+                                {c.estimated_weight}g/pc ({totalWeight}g total)
+                              </strong>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 pt-2 text-xs">
+                            <div className="flex items-center border border-gray-300 bg-white rounded overflow-hidden">
+                              <button
+                                onClick={() => handleSafeCustomQty(c.custom_order_id, c.quantity - 1)}
+                                disabled={busy}
+                                className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 disabled:opacity-40"
+                              >
+                                -
+                              </button>
+                              <span className="px-3 py-1 font-bold text-gray-800">{c.quantity}</span>
+                              <button
+                                onClick={() => handleSafeCustomQty(c.custom_order_id, c.quantity + 1)}
+                                disabled={busy}
+                                className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 disabled:opacity-40"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            <span className="text-gray-300">|</span>
+
+                            <Link
+                              to={`/custom-3d-printing?edit=${encodeURIComponent(c.custom_order_id)}`}
+                              className="text-vk-blue hover:underline flex items-center space-x-1 font-medium"
+                            >
+                              <Sliders size={12} />
+                              <span>Edit Settings</span>
+                            </Link>
+
+                            <span className="text-gray-300">|</span>
+
+                            <button
+                              onClick={() => handleSafeCustomRemove(c.custom_order_id)}
+                              disabled={busy}
+                              className="text-red-600 hover:underline flex items-center space-x-1 disabled:opacity-40"
+                            >
+                              <Trash2 size={13} />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="text-left sm:text-right shrink-0">
+                          <div className="text-base font-extrabold text-gray-900">
+                            ₹{c.printing_subtotal.toLocaleString('en-IN')}
+                          </div>
+                          <div className="text-[11px] text-gray-500">
+                            {c.estimated_weight}g × ₹{c.rate_per_gram}/g × {c.quantity}
+                          </div>
+                          <div className="text-[10px] text-amber-700 font-medium mt-0.5">
+                            Shipping calculated separately
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Subtotal Footer */}
             <div className="text-right pt-4 border-t border-gray-200 text-sm">
@@ -262,10 +447,29 @@ export const CartPage: React.FC = () => {
               </h3>
 
               <div className="space-y-2 text-xs text-gray-700">
+                {items.length > 0 && customItems.length > 0 && (
+                  <>
+                    <div className="flex justify-between text-gray-500">
+                      <span>Standard Products Subtotal:</span>
+                      <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div className="flex justify-between text-amber-800">
+                      <span>Custom 3D Printing Subtotal:</span>
+                      <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
+                    </div>
+                  </>
+                )}
+
                 <div className="flex justify-between">
                   <span>Items Subtotal:</span>
                   <span className="font-semibold text-gray-900">₹{subtotal.toLocaleString('en-IN')}</span>
                 </div>
+
+                {appliedCoupon && !couponEligible && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded border border-amber-200">
+                    Coupon <strong>{appliedCoupon.code}</strong> requires minimum order ₹{appliedCoupon.min_order_value}.
+                  </div>
+                )}
 
                 {appliedCoupon && (
                   <div className="flex justify-between text-emerald-700 font-semibold bg-emerald-50 p-2 rounded border border-emerald-200">

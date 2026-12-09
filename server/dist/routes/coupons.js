@@ -8,7 +8,8 @@ exports.couponsRouter = (0, express_1.Router)();
 // Validate Coupon for Cart
 exports.couponsRouter.post('/validate', (req, res) => {
     try {
-        const { code, subtotal } = req.body;
+        const code = req.body?.code;
+        const subtotal = req.body?.subtotal ?? req.body?.order_amount ?? 0;
         if (!code) {
             res.status(400).json({ error: 'Coupon code is required.' });
             return;
@@ -57,6 +58,8 @@ exports.couponsRouter.post('/validate', (req, res) => {
                 description: coupon.description,
                 discount_type: coupon.discount_type,
                 discount_value: coupon.discount_value,
+                min_order_value: coupon.min_order_value || 0,
+                max_discount_amount: coupon.max_discount_amount || null,
                 discount_amount: Math.round(discountAmount * 100) / 100
             }
         });
