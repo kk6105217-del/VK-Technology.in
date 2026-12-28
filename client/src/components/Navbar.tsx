@@ -80,6 +80,7 @@ export const Navbar: React.FC<NavbarProps> = ({ isMobileOpen = false, setIsMobil
 
   const navLinks = [
     { name: 'All Products', path: '/products' },
+    { name: 'Custom 3D Printing', path: '/custom-3d-printing', featured: true },
     { name: 'Arduino Kits', path: '/category/arduino-boards-and-kits' },
     { name: 'ESP32 & IoT', path: '/category/esp32-and-esp8266' },
     { name: 'Sensors', path: '/category/sensors-and-modules' },
@@ -88,7 +89,6 @@ export const Navbar: React.FC<NavbarProps> = ({ isMobileOpen = false, setIsMobil
     { name: 'Raspberry Pi', path: '/category/raspberry-pi' },
     { name: 'PCB & Electronics', path: '/category/pcb-tools-and-accessories' },
     { name: 'DIY Projects', path: '/projects' },
-    { name: 'Custom 3D Printing', path: '/custom-3d-printing' },
     { name: 'Companion Apps', path: '/apps' },
     { name: 'New Arrivals', path: '/products?sort=newest' },
     { name: 'Offers', path: '/products?featured=true' },
@@ -119,11 +119,23 @@ export const Navbar: React.FC<NavbarProps> = ({ isMobileOpen = false, setIsMobil
                 <Link
                   key={link.name}
                   to={link.path}
-                  className={`px-2 py-1.5 hover:border border-white rounded whitespace-nowrap transition-colors ${
-                    isActive ? 'border border-amber-400 font-bold text-amber-300' : 'text-gray-200 hover:text-white'
+                  className={`px-2.5 py-1.5 rounded whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    isActive
+                      ? 'border border-amber-400 font-bold text-amber-300 bg-amber-500/15'
+                      : link.featured
+                      ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 font-extrabold shadow-sm hover:from-amber-300 hover:to-orange-300'
+                      : 'hover:border border-white text-gray-200 hover:text-white'
                   }`}
                 >
+                  {link.featured && (
+                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-slate-950 animate-pulse" />
+                  )}
                   {link.name}
+                  {link.featured && (
+                    <span className="text-[10px] font-black bg-slate-950 text-amber-300 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                      ₹10/g
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -185,6 +197,14 @@ export const Navbar: React.FC<NavbarProps> = ({ isMobileOpen = false, setIsMobil
                   Shop Highlights
                 </h4>
                 <div className="space-y-1">
+                  <Link
+                    to="/custom-3d-printing"
+                    onClick={() => setOpen(false)}
+                    className="flex items-center justify-between py-2 px-2.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100 font-bold"
+                  >
+                    <span>Custom 3D Printing (₹10/g PLA)</span>
+                    <ChevronRight size={16} className="text-amber-700" />
+                  </Link>
                   <Link
                     to="/products"
                     onClick={() => setOpen(false)}

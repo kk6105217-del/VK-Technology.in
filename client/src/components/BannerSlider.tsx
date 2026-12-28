@@ -74,9 +74,9 @@ export const BannerSlider: React.FC = () => {
             <span>VK Technology • DIY Electronics & Robotics</span>
           </div>
 
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-tight text-white mb-4 drop-shadow-md">
+          <h2 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-tight text-white mb-4 drop-shadow-md">
             {current.title}
-          </h1>
+          </h2>
 
           <p className="text-base sm:text-xl text-gray-200 mb-8 leading-relaxed max-w-xl drop-shadow">
             {current.subtitle || 'Explore DIY Electronics, Robotics, IoT Components and Innovative Project Kits.'}

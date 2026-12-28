@@ -149,9 +149,33 @@ export const StlViewer3D: React.FC<StlViewer3DProps> = ({
       rimLight.position.set(0, -120, 140);
       scene.add(rimLight);
 
+      // Normalize ASCII (uppercase/BOM/leading whitespace) & padded Binary STL buffers before Three.js STLLoader.parse
+      const normalizeStlForThree = (rawBuf: ArrayBuffer): ArrayBuffer => {
+        if (rawBuf.byteLength < 84) return rawBuf;
+        const view = new DataView(rawBuf);
+        const triCount = view.getUint32(80, true);
+        const expectedBinaryBytes = 84 + triCount * 50;
+
+        const headBytes = new Uint8Array(rawBuf, 0, Math.min(4096, rawBuf.byteLength));
+        const headText = new TextDecoder('utf-8', { fatal: false }).decode(headBytes).replace(/^\uFEFF/, '');
+        const trimmedHeadLower = headText.trimStart().toLowerCase();
+        const looksAsciiStl = trimmedHeadLower.startsWith('solid') && /facet\s+normal/i.test(headText);
+
+        if (looksAsciiStl && rawBuf.byteLength !== expectedBinaryBytes) {
+          const fullText = new TextDecoder('utf-8', { fatal: false }).decode(rawBuf).replace(/^\uFEFF/, '').trimStart();
+          return new TextEncoder().encode(fullText.toLowerCase()).buffer;
+        }
+
+        if (!looksAsciiStl && triCount >= 1 && triCount <= 5_000_000 && rawBuf.byteLength > expectedBinaryBytes && rawBuf.byteLength <= expectedBinaryBytes + 4096) {
+          return rawBuf.slice(0, expectedBinaryBytes);
+        }
+
+        return rawBuf;
+      };
+
       // Parse the real STL bytes
       const loader = new STLLoader();
-      geometry = loader.parse(loadedBuffer);
+      geometry = loader.parse(normalizeStlForThree(loadedBuffer));
       geometry.computeBoundingBox();
       geometry.computeVertexNormals();
 
