@@ -35,6 +35,7 @@ import { DiyProjectsPage } from './pages/DiyProjectsPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { AppsPage } from './pages/AppsPage';
 import { Custom3dPrintingPage } from './pages/Custom3dPrintingPage';
+import { CustomProjectEnquiryPage } from './pages/CustomProjectEnquiryPage';
 
 // Admin Pages
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -61,6 +62,8 @@ import { AdminStaff } from './pages/admin/AdminStaff';
 import { AdminSecurity } from './pages/admin/AdminSecurity';
 import { AdminAuditLogs } from './pages/admin/AdminAuditLogs';
 import { AdminDatabase } from './pages/admin/AdminDatabase';
+import { AdminEnquiries } from './pages/admin/AdminEnquiries';
+import { AdminDownloads } from './pages/admin/AdminDownloads';
 import { AdminNotFoundPage } from './pages/admin/AdminNotFoundPage';
 
 import { Cpu, Search, Home, HelpCircle } from 'lucide-react';
@@ -155,6 +158,8 @@ export function App() {
                   <Route path="inventory" element={<AdminInventory />} />
                   <Route path="orders" element={<AdminOrders />} />
                   <Route path="custom-3d-printing" element={<AdminCustom3dPrinting />} />
+                  <Route path="enquiries" element={<AdminEnquiries />} />
+                  <Route path="downloads" element={<AdminDownloads />} />
                   <Route path="upi-payments" element={<AdminUpiPayments />} />
                   <Route path="coupons" element={<AdminCoupons />} />
                   <Route path="banners" element={<AdminBanners />} />
@@ -175,10 +180,13 @@ export function App() {
                 <Route path="/" element={<StoreLayout />}>
                   <Route index element={<HomePage />} />
                   <Route path="products" element={<ProductsPage />} />
+                  <Route path="categories" element={<ProductsPage />} />
                   <Route path="projects" element={<DiyProjectsPage />} />
                   <Route path="diy-projects" element={<DiyProjectsPage />} />
                   <Route path="projects/:slug" element={<ProjectDetailPage />} />
+                  <Route path="custom-project" element={<CustomProjectEnquiryPage />} />
                   <Route path="custom-3d-printing" element={<Custom3dPrintingPage />} />
+                  <Route path="support" element={<ContactPage />} />
                   <Route path="apps" element={<AppsPage />} />
                   <Route path="category/:slug" element={<CategoryPage />} />
                   <Route path="product/:slug" element={<ProductDetailPage />} />

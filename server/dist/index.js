@@ -32,6 +32,8 @@ const customers_js_1 = require("./routes/customers.js");
 const staff_js_1 = require("./routes/staff.js");
 const inventory_js_1 = require("./routes/inventory.js");
 const custom3dPrinting_js_1 = require("./routes/custom3dPrinting.js");
+const downloads_js_1 = require("./routes/downloads.js");
+const enquiries_js_1 = require("./routes/enquiries.js");
 const events_js_1 = require("./services/events.js");
 const openapi_js_1 = require("./openapi.js");
 const database_js_3 = require("./config/database.js");
@@ -150,6 +152,8 @@ const routeBindings = [
     ['/inventory', inventory_js_1.inventoryRouter],
     ['/custom-3d-printing', custom3dPrinting_js_1.custom3dPrintingRouter],
     ['/custom-printing', custom3dPrinting_js_1.custom3dPrintingRouter],
+    ['/downloads', downloads_js_1.downloadsRouter],
+    ['/enquiries', enquiries_js_1.enquiriesRouter],
 ];
 routeBindings.forEach(([prefix, router]) => {
     app.use(`/api${prefix}`, router);
@@ -173,6 +177,14 @@ app.use('/api/admin/inventory', inventory_js_1.inventoryRouter);
 app.use('/api/admin/custom-3d-printing', (req, res, next) => {
     req.url = `/admin${req.url === '/' ? '/orders' : req.url}`;
     (0, custom3dPrinting_js_1.custom3dPrintingRouter)(req, res, next);
+});
+app.use('/api/admin/downloads', (req, res, next) => {
+    req.url = `/admin${req.url === '/' ? '/all' : req.url}`;
+    (0, downloads_js_1.downloadsRouter)(req, res, next);
+});
+app.use('/api/admin/enquiries', (req, res, next) => {
+    req.url = `/admin${req.url === '/' ? '/all' : req.url}`;
+    (0, enquiries_js_1.enquiriesRouter)(req, res, next);
 });
 app.use('/api/admin/dashboard', (req, res, next) => {
     req.url = '/admin/stats';

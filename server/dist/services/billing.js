@@ -54,7 +54,8 @@ function calculateCustomPrintPricing(estimatedWeightGrams, quantity, ratePerGram
 function calculateUnifiedOrderBilling(input) {
     const productSubtotal = roundCurrency(input.productItemSubtotals.reduce((sum, val) => sum + roundCurrency(val), 0));
     const customPrintSubtotal = roundCurrency(input.customPrintSubtotals.reduce((sum, val) => sum + roundCurrency(val), 0));
-    const subtotal = roundCurrency(productSubtotal + customPrintSubtotal);
+    const variantSubtotal = roundCurrency((input.variantItemSubtotals || []).reduce((sum, val) => sum + roundCurrency(val), 0));
+    const subtotal = roundCurrency(productSubtotal + customPrintSubtotal + variantSubtotal);
     let discountAmount = 0;
     let couponApplied = false;
     if (input.coupon && subtotal > 0) {
@@ -73,22 +74,25 @@ function calculateUnifiedOrderBilling(input) {
             discountAmount = roundCurrency(Math.min(subtotal, Math.max(0, discountAmount)));
         }
     }
-    // Shipping calculated separately from product/printing charges
+    // Shipping calculated separately from product/printing charges; skipped completely for digital-only orders
+    const requiresPhysicalShipping = input.hasPhysicalItems !== false;
     const freeShippingThreshold = 999;
-    const baseShipping = subtotal <= 0
+    const baseShipping = subtotal <= 0 || !requiresPhysicalShipping
         ? 0
         : input.customShippingOverride !== undefined && input.customShippingOverride !== null
             ? Math.max(0, roundCurrency(input.customShippingOverride))
             : subtotal >= freeShippingThreshold
                 ? 0
                 : 60;
-    const codFee = input.paymentMethod === 'cod' && subtotal > 0 ? 40 : 0;
+    const codFee = input.paymentMethod === 'cod' && subtotal > 0 && requiresPhysicalShipping ? 40 : 0;
     const shippingFee = roundCurrency(baseShipping + codFee);
     const taxAmount = 0; // Taxes inclusive or calculated per GST setting
     const totalAmount = roundCurrency(Math.max(0, subtotal - discountAmount + shippingFee + taxAmount));
     return {
         productSubtotal,
         customPrintSubtotal,
+        variantSubtotal,
+        requiresPhysicalShipping,
         subtotal,
         discountAmount,
         couponApplied,

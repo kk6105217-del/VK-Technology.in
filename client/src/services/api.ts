@@ -11,7 +11,11 @@ import {
   Address,
   UpiPayment,
   CustomPrintCartItem,
-  CustomPrintingOrderRecord
+  CustomPrintingOrderRecord,
+  ProjectVariant,
+  ProjectVariantCartItem,
+  DigitalDownloadItem,
+  ProjectEnquiry
 } from '../types';
 import {
   FALLBACK_CATEGORIES,
@@ -842,9 +846,13 @@ export const api = {
         const res = await request<{
           items: CartItem[];
           custom_items?: CustomPrintCartItem[];
+          variant_items?: ProjectVariantCartItem[];
           subtotal: number;
           product_subtotal?: number;
           custom_print_subtotal?: number;
+          variant_subtotal?: number;
+          is_digital_only?: boolean;
+          requires_physical_shipping?: boolean;
           item_count?: number;
           count?: number;
           shipping_fee?: number;
@@ -853,19 +861,43 @@ export const api = {
           return {
             items: res.items,
             custom_items: Array.isArray(res.custom_items) ? res.custom_items : [],
+            variant_items: Array.isArray(res.variant_items) ? res.variant_items : [],
             subtotal: Number(res.subtotal || 0),
             product_subtotal: Number(res.product_subtotal ?? res.subtotal ?? 0),
             custom_print_subtotal: Number(res.custom_print_subtotal || 0),
+            variant_subtotal: Number(res.variant_subtotal || 0),
+            is_digital_only: Boolean(res.is_digital_only),
+            requires_physical_shipping: res.requires_physical_shipping !== false,
             count: Number(res.item_count ?? res.count ?? 0),
             shipping_fee: Number(res.shipping_fee ?? 0)
           };
         }
         const local = getLocalCart();
-        return { ...local, custom_items: [], product_subtotal: local.subtotal, custom_print_subtotal: 0, shipping_fee: 0 };
+        return {
+          ...local,
+          custom_items: [],
+          variant_items: [],
+          product_subtotal: local.subtotal,
+          custom_print_subtotal: 0,
+          variant_subtotal: 0,
+          is_digital_only: false,
+          requires_physical_shipping: true,
+          shipping_fee: 0
+        };
       } catch (err: any) {
         if (err?.status && err.status < 500) throw err;
         const local = getLocalCart();
-        return { ...local, custom_items: [], product_subtotal: local.subtotal, custom_print_subtotal: 0, shipping_fee: 0 };
+        return {
+          ...local,
+          custom_items: [],
+          variant_items: [],
+          product_subtotal: local.subtotal,
+          custom_print_subtotal: 0,
+          variant_subtotal: 0,
+          is_digital_only: false,
+          requires_physical_shipping: true,
+          shipping_fee: 0
+        };
       }
     },
     addItem: async (productId: number, quantity: number = 1) => {
@@ -930,6 +962,20 @@ export const api = {
       }),
     removeCustomItem: async (customOrderId: string) =>
       request<any>(`/cart/custom-items/${encodeURIComponent(customOrderId)}`, {
+        method: 'DELETE'
+      }),
+    addVariant: async (variantId: string, quantity: number = 1) =>
+      request<any>('/cart/variants', {
+        method: 'POST',
+        body: JSON.stringify({ variant_id: variantId, quantity })
+      }),
+    updateVariant: async (variantId: string, quantity: number) =>
+      request<any>(`/cart/variants/${encodeURIComponent(variantId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ quantity })
+      }),
+    removeVariant: async (variantId: string) =>
+      request<any>(`/cart/variants/${encodeURIComponent(variantId)}`, {
         method: 'DELETE'
       }),
     clear: async () => {
@@ -1472,7 +1518,19 @@ export const api = {
       return request<{ projects: any[] }>(`/projects?${q.toString()}`);
     },
     getBySlug: async (slug: string) =>
-      request<{ project: any; components: any[] }>(`/projects/${slug}`),
+      request<{ project: any; components: any[]; variants?: ProjectVariant[] }>(`/projects/${slug}`),
+    adminGetVariants: async (slug: string) =>
+      request<{ variants: ProjectVariant[] }>(`/projects/admin/${encodeURIComponent(slug)}/variants`),
+    adminUpdateVariant: async (variantId: string, data: Partial<ProjectVariant>) =>
+      request<{ message: string; variant: ProjectVariant }>(`/projects/admin/variants/${encodeURIComponent(variantId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(data)
+      }),
+    adminUploadVariantResource: async (variantId: string, formData: FormData) =>
+      request<{ message: string; variant: ProjectVariant }>(`/projects/admin/variants/${encodeURIComponent(variantId)}/upload`, {
+        method: 'POST',
+        body: formData
+      }),
     getAdminAll: async () =>
       request<{ projects: any[] }>('/projects/admin/all'),
     create: async (data: any) =>
@@ -1968,6 +2026,91 @@ export const api = {
     }) =>
       request<{ message: string; settings: any }>('/custom-3d-printing/admin/settings', {
         method: 'PUT',
+        body: JSON.stringify(data)
+      })
+  },
+
+  // Secure Digital Project Downloads (Reports, PPTs, Source Code & Circuit Diagrams)
+  downloads: {
+    getMy: async () =>
+      request<{ downloads: DigitalDownloadItem[] }>('/downloads/my'),
+    requestToken: async (downloadId: string) =>
+      request<{ download_url: string; expires_at: number; remaining_downloads: number }>(
+        `/downloads/${encodeURIComponent(downloadId)}/token`,
+        { method: 'POST' }
+      ),
+    resolveDirectUrl: (downloadUrlPath: string) => {
+      const cleanBase = API_BASE.replace(/\/api$/, '');
+      if (downloadUrlPath.startsWith('/api')) return `${cleanBase}${downloadUrlPath}`;
+      return `${API_BASE}${downloadUrlPath}`;
+    },
+    adminGetAll: async () =>
+      request<{ downloads: DigitalDownloadItem[] }>('/downloads/admin/all'),
+    adminUpdate: async (downloadId: string, data: { status?: 'active' | 'revoked'; max_downloads?: number; reset_count?: boolean }) =>
+      request<{ message: string; download: DigitalDownloadItem }>(`/downloads/admin/${encodeURIComponent(downloadId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data)
+      })
+  },
+
+  // Custom Engineering Project Development Enquiries & Quotations
+  enquiries: {
+    submit: async (data: {
+      customer_name: string;
+      customer_email: string;
+      customer_phone: string;
+      college_or_company?: string;
+      project_title: string;
+      category: string;
+      controller_preference?: string;
+      deliverable_type: string;
+      budget_range: string;
+      target_deadline?: string;
+      requirements: string;
+      attachment_name?: string;
+      attachment_data_url?: string;
+    }) =>
+      request<{ message: string; enquiry: ProjectEnquiry }>('/enquiries', {
+        method: 'POST',
+        body: JSON.stringify(data)
+      }),
+    getMy: async () =>
+      request<{ enquiries: ProjectEnquiry[] }>('/enquiries/my'),
+    track: async (enquiryNumber: string, email?: string) => {
+      const q = email ? `?email=${encodeURIComponent(email)}` : '';
+      return request<{ enquiry: ProjectEnquiry }>(`/enquiries/track/${encodeURIComponent(enquiryNumber)}${q}`);
+    },
+    acceptQuotation: async (enquiryNumber: string, data: { email?: string; utr_number?: string } = {}) =>
+      request<{ message: string; enquiry: ProjectEnquiry }>(
+        `/enquiries/${encodeURIComponent(enquiryNumber)}/accept-quotation`,
+        {
+          method: 'POST',
+          body: JSON.stringify(data)
+        }
+      ),
+    adminGetAll: async (params: { status?: string; search?: string } = {}) => {
+      const q = new URLSearchParams();
+      if (params.status && params.status !== 'all') q.append('status', params.status);
+      if (params.search) q.append('search', params.search);
+      return request<{
+        enquiries: ProjectEnquiry[];
+        stats: { total: number; submitted: number; quoted: number; active_builds: number; completed: number };
+      }>(`/enquiries/admin/all?${q.toString()}`);
+    },
+    adminUpdate: async (
+      enquiryNumber: string,
+      data: {
+        status?: string;
+        quoted_amount?: number | null;
+        advance_amount?: number | null;
+        estimated_days?: string;
+        quotation_notes?: string;
+        payment_status?: string;
+        admin_notes?: string;
+      }
+    ) =>
+      request<{ message: string; enquiry: ProjectEnquiry }>(`/enquiries/admin/${encodeURIComponent(enquiryNumber)}`, {
+        method: 'PATCH',
         body: JSON.stringify(data)
       })
   }

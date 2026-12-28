@@ -3,8 +3,12 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
 export interface IOrderItem {
   product_id?: number | null;
   product_ref?: mongoose.Types.ObjectId;
-  item_type?: 'product' | 'custom_3d_print';
+  item_type?: 'product' | 'custom_3d_print' | 'project_variant';
   custom_order_id?: string;
+  variant_id?: string;
+  variant_type?: string;
+  project_slug?: string;
+  fulfillment_type?: 'physical' | 'digital';
   custom_config?: Record<string, any>;
   name: string;
   sku: string;
@@ -77,8 +81,12 @@ export interface IOrder extends Document {
 const OrderItemSchema = new Schema<IOrderItem>({
   product_id: { type: Number, required: false },
   product_ref: { type: Schema.Types.ObjectId, ref: 'Product' },
-  item_type: { type: String, enum: ['product', 'custom_3d_print'], default: 'product' },
+  item_type: { type: String, enum: ['product', 'custom_3d_print', 'project_variant'], default: 'product' },
   custom_order_id: { type: String },
+  variant_id: { type: String },
+  variant_type: { type: String },
+  project_slug: { type: String },
+  fulfillment_type: { type: String, enum: ['physical', 'digital'], default: 'physical' },
   custom_config: { type: Schema.Types.Mixed },
   name: { type: String, required: true },
   sku: { type: String, required: true },

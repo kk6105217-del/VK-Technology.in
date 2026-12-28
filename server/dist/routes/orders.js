@@ -20,6 +20,8 @@ const stlSlicer_js_1 = require("../services/stlSlicer.js");
 const stlStorage_js_1 = require("../services/stlStorage.js");
 const custom3dPrinting_js_1 = require("./custom3dPrinting.js");
 const notifications_js_1 = require("../services/notifications.js");
+const projectVariantSeeder_js_1 = require("../services/projectVariantSeeder.js");
+const digitalDownloads_js_1 = require("../services/digitalDownloads.js");
 exports.ordersRouter = (0, express_1.Router)();
 // Helper to generate unique order number
 function generateOrderNumber() {
@@ -30,16 +32,16 @@ function generateOrderNumber() {
 // Create a new order (Supports both logged-in users and guests)
 exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
     try {
-        const { customer_name, customer_email, customer_phone, shipping_address, items = [], custom_items = [], coupon_code, payment_method, // 'razorpay' | 'cod' | 'upi_qr'
+        const { customer_name, customer_email, customer_phone, shipping_address, items = [], custom_items = [], variant_items = [], coupon_code, payment_method, // 'razorpay' | 'cod' | 'upi_qr'
         notes, utr_number, payment_screenshot } = req.body;
         const regularItemsInput = Array.isArray(items) ? items : [];
         const customItemsInput = Array.isArray(custom_items) ? custom_items : [];
+        const variantItemsInput = Array.isArray(variant_items) ? variant_items : [];
         if (!customer_name ||
             !customer_email ||
             !customer_phone ||
-            !shipping_address ||
-            (regularItemsInput.length === 0 && customItemsInput.length === 0)) {
-            res.status(400).json({ error: 'Please provide all customer details, shipping address, and at least one item.' });
+            (regularItemsInput.length === 0 && customItemsInput.length === 0 && variantItemsInput.length === 0)) {
+            res.status(400).json({ error: 'Please provide all customer details and at least one item.' });
             return;
         }
         if (!['razorpay', 'cod', 'upi_qr'].includes(payment_method)) {
@@ -92,12 +94,56 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
             validatedItems.push({
                 item_type: 'product',
                 product_id: Number(product.id),
+                fulfillment_type: 'physical',
                 product_name: product.name,
                 product_sku: product.sku,
                 product_image: product.primary_image || '',
                 unit_price: unitPrice,
                 quantity,
                 total_price: itemTotal
+            });
+        }
+        // Server-side validation of Project Purchase Variants (Kit, Assembled, Report/PPT, Code, Circuit)
+        const validatedVariantItems = [];
+        for (const vInput of variantItemsInput) {
+            const variantId = String(vInput?.variant_id || '').trim();
+            const rawQty = Math.floor(Number(vInput?.quantity ?? 1));
+            if (!variantId || !Number.isInteger(rawQty) || rawQty < 1 || rawQty > 100) {
+                res.status(400).json({ error: 'Invalid project purchase variant or quantity.' });
+                return;
+            }
+            const variant = await (0, projectVariantSeeder_js_1.getProjectVariantById)(variantId);
+            if (!variant || !variant.is_active) {
+                res.status(400).json({ error: `Project option (${variantId}) is currently unavailable.` });
+                return;
+            }
+            const finalQty = variant.fulfillment_type === 'digital' ? 1 : rawQty;
+            if (variant.fulfillment_type === 'physical' && variant.stock_quantity < finalQty) {
+                res.status(400).json({
+                    error: `Insufficient stock for "${variant.project_title} - ${variant.label}". Only ${variant.stock_quantity} left.`
+                });
+                return;
+            }
+            const itemTotal = (0, billing_js_1.roundCurrency)(variant.price * finalQty);
+            validatedItems.push({
+                item_type: 'project_variant',
+                product_id: variant.linked_product_id || null,
+                variant_id: variant.variant_id,
+                variant_type: variant.variant_type,
+                project_slug: variant.project_slug,
+                fulfillment_type: variant.fulfillment_type,
+                product_name: `${variant.project_title} — ${variant.label}`,
+                product_sku: variant.sku,
+                product_image: variant.image_url || '',
+                unit_price: variant.price,
+                quantity: finalQty,
+                total_price: itemTotal
+            });
+            validatedVariantItems.push({
+                variant_id: variant.variant_id,
+                quantity: finalQty,
+                fulfillment_type: variant.fulfillment_type,
+                linked_product_id: variant.linked_product_id || null,
             });
         }
         // Server-side validation and re-slicing of Custom 3D Printing items
@@ -205,9 +251,33 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                 appliedCoupon = coupon;
             }
         }
+        const hasPhysicalItems = regularItemsInput.length > 0 ||
+            validatedCustomItems.length > 0 ||
+            validatedVariantItems.some((v) => v.fulfillment_type === 'physical');
+        const isDigitalOnlyOrder = !hasPhysicalItems;
+        if (hasPhysicalItems && (!shipping_address || !shipping_address.address_line1 || !shipping_address.city || !shipping_address.postal_code)) {
+            res.status(400).json({ error: 'Please provide a complete shipping address for physical hardware delivery.' });
+            return;
+        }
+        if (isDigitalOnlyOrder && payment_method === 'cod') {
+            res.status(400).json({ error: 'Cash on Delivery is unavailable for digital-only orders. Please pay online via UPI or Razorpay.' });
+            return;
+        }
+        const effectiveShippingAddress = isDigitalOnlyOrder
+            ? {
+                full_name: customer_name.trim(),
+                phone: customer_phone.trim(),
+                address_line1: 'Digital Delivery — Instant Account Download',
+                city: 'Online',
+                state: 'India',
+                postal_code: '500000',
+            }
+            : shipping_address;
         const billing = (0, billing_js_1.calculateUnifiedOrderBilling)({
             productItemSubtotals: validatedItems.filter((i) => i.item_type === 'product').map((i) => i.total_price),
             customPrintSubtotals: validatedCustomItems.map((c) => c.printingSubtotal),
+            variantItemSubtotals: validatedItems.filter((i) => i.item_type === 'project_variant').map((i) => i.total_price),
+            hasPhysicalItems,
             coupon: appliedCoupon,
             paymentMethod: payment_method
         });
@@ -236,25 +306,26 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
         order_number, user_id, customer_name, customer_email, customer_phone,
         shipping_address_json, subtotal, discount_amount, coupon_code,
         shipping_fee, tax_amount, total_amount, payment_method, payment_status,
-        order_status, notes, utr_number, payment_screenshot
+        order_status, notes, utr_number, payment_screenshot, is_digital_only
       ) VALUES (
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, 0, ?, ?, ?,
-        ?, ?, ?, ?
+        ?, ?, ?, ?, ?
       )
     `);
-        const insertResult = insertOrderStmt.run(orderNumber, userId, customer_name.trim(), customer_email.trim().toLowerCase(), customer_phone.trim(), JSON.stringify(shipping_address), subtotal, discountAmount, appliedCoupon ? appliedCoupon.code : null, shippingFee, totalAmount, payment_method, paymentStatus, orderStatus, notes || null, utr_number || null, payment_screenshot || null);
+        const insertResult = insertOrderStmt.run(orderNumber, userId, customer_name.trim(), customer_email.trim().toLowerCase(), customer_phone.trim(), JSON.stringify(effectiveShippingAddress), subtotal, discountAmount, appliedCoupon ? appliedCoupon.code : null, shippingFee, totalAmount, payment_method, paymentStatus, orderStatus, notes || null, utr_number || null, payment_screenshot || null, isDigitalOnlyOrder ? 1 : 0);
         const orderId = Number(insertResult.lastInsertRowid);
-        // Insert order items (supporting both regular products and Custom 3D Printing orders)
+        // Insert order items (regular products, Custom 3D Printing, and Project Purchase Variants)
         const insertItemStmt = database_js_1.db.prepare(`
       INSERT INTO order_items (
         order_id, product_id, item_type, custom_order_id, custom_config_json,
+        variant_id, variant_type, project_slug, fulfillment_type,
         product_name, product_sku, product_image, unit_price, quantity, total_price
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
         for (const item of validatedItems) {
-            insertItemStmt.run(orderId, item.product_id || null, item.item_type || 'product', item.custom_order_id || null, item.custom_config ? JSON.stringify(item.custom_config) : null, item.product_name, item.product_sku, item.product_image, item.unit_price, item.quantity, item.total_price);
+            insertItemStmt.run(orderId, item.product_id || null, item.item_type || 'product', item.custom_order_id || null, item.custom_config ? JSON.stringify(item.custom_config) : null, item.variant_id || null, item.variant_type || null, item.project_slug || null, item.fulfillment_type || 'physical', item.product_name, item.product_sku, item.product_image, item.unit_price, item.quantity, item.total_price);
         }
         // Create dedicated CustomPrintingOrder records (SQLite + MongoDB) for Admin Dashboard management
         const hasRegularProducts = validatedItems.some((i) => i.item_type === 'product');
@@ -335,6 +406,10 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                         product_id: i.product_id || undefined,
                         item_type: i.item_type || 'product',
                         custom_order_id: i.custom_order_id || undefined,
+                        variant_id: i.variant_id || undefined,
+                        variant_type: i.variant_type || undefined,
+                        project_slug: i.project_slug || undefined,
+                        fulfillment_type: i.fulfillment_type || 'physical',
                         custom_config: i.custom_config || undefined,
                         name: i.product_name,
                         sku: i.product_sku,
@@ -355,14 +430,14 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                     payment_status: mongoPaymentStatus,
                     order_status: payment_method === 'cod' || payment_method === 'upi_qr' ? 'processing' : 'pending',
                     shipping_address: {
-                        full_name: shipping_address.full_name || customer_name.trim(),
-                        phone: shipping_address.phone || customer_phone.trim(),
-                        address_line1: shipping_address.address_line1 || '',
-                        address_line2: shipping_address.address_line2 || '',
-                        landmark: shipping_address.landmark || '',
-                        city: shipping_address.city || '',
-                        state: shipping_address.state || '',
-                        postal_code: shipping_address.postal_code || ''
+                        full_name: effectiveShippingAddress.full_name || customer_name.trim(),
+                        phone: effectiveShippingAddress.phone || customer_phone.trim(),
+                        address_line1: effectiveShippingAddress.address_line1 || '',
+                        address_line2: effectiveShippingAddress.address_line2 || '',
+                        landmark: effectiveShippingAddress.landmark || '',
+                        city: effectiveShippingAddress.city || '',
+                        state: effectiveShippingAddress.state || '',
+                        postal_code: effectiveShippingAddress.postal_code || ''
                     }
                 });
             }
@@ -376,6 +451,9 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
             for (const item of validatedItems) {
                 if (item.product_id) {
                     database_js_1.db.prepare('UPDATE products SET stock_quantity = stock_quantity - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
+                }
+                if (item.item_type === 'project_variant' && item.variant_id && item.fulfillment_type === 'physical') {
+                    database_js_1.db.prepare(`UPDATE project_variants SET stock_quantity = MAX(0, stock_quantity - ?), updated_at = datetime('now') WHERE variant_id = ?`).run(item.quantity, item.variant_id);
                 }
             }
             if (appliedCoupon) {
@@ -401,7 +479,7 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                 customerName: customer_name,
                 customerEmail: customer_email,
                 customerPhone: customer_phone,
-                shippingAddress: shipping_address,
+                shippingAddress: effectiveShippingAddress,
                 items: validatedItems,
                 subtotal,
                 discountAmount,
@@ -425,7 +503,8 @@ exports.ordersRouter.post('/', auth_js_1.optionalToken, async (req, res) => {
                 order_status: orderStatus,
                 subtotal: subtotal,
                 shipping_fee: shippingFee,
-                discount_amount: discountAmount
+                discount_amount: discountAmount,
+                is_digital_only: isDigitalOnlyOrder
             },
             notifications: notificationResult
         });
@@ -556,13 +635,17 @@ exports.ordersRouter.post('/verify-payment', auth_js_1.optionalToken, async (req
             }
         }
         catch { }
-        // Decrement stock for confirmed order
-        const orderItems = database_js_1.db.prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?').all(order.id);
+        // Decrement stock for confirmed order & unlock paid digital project downloads
+        const orderItems = database_js_1.db.prepare('SELECT product_id, variant_id, item_type, quantity FROM order_items WHERE order_id = ?').all(order.id);
         for (const item of orderItems) {
             if (item.product_id) {
                 database_js_1.db.prepare('UPDATE products SET stock_quantity = stock_quantity - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
             }
+            if (item.item_type === 'project_variant' && item.variant_id) {
+                database_js_1.db.prepare(`UPDATE project_variants SET stock_quantity = MAX(0, stock_quantity - ?), updated_at = datetime('now') WHERE variant_id = ? AND fulfillment_type = 'physical'`).run(item.quantity, item.variant_id);
+            }
         }
+        const unlockedDownloads = await (0, digitalDownloads_js_1.unlockDigitalDownloadsForOrder)(order.id).catch(() => 0);
         // Fetch full order details to send notifications
         const items = database_js_1.db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
         const notificationResult = await (0, notifications_js_1.sendOrderNotifications)({
@@ -590,6 +673,7 @@ exports.ordersRouter.post('/verify-payment', auth_js_1.optionalToken, async (req
         res.json({
             message: 'Payment verified and order confirmed!',
             order_number: order.order_number,
+            unlocked_downloads: unlockedDownloads,
             notifications: notificationResult
         });
     }
@@ -847,6 +931,13 @@ const handleOrderStatusUpdate = async (req, res) => {
         // Send customer notification if status changed to Shipped or Delivered
         if (order_status && order_status !== existingOrder.order_status) {
             (0, notifications_js_1.sendOrderStatusUpdate)(Number(orderId), order_status, tracking_number || existingOrder.tracking_number).catch(() => { });
+        }
+        // Sync Digital Download access when admin marks order Paid or revokes on Cancel/Refund
+        if (payment_status === 'Paid' && !isNewCancelOrRefund) {
+            await (0, digitalDownloads_js_1.unlockDigitalDownloadsForOrder)(Number(orderId)).catch(() => 0);
+        }
+        if (isNewCancelOrRefund || payment_status === 'Refunded') {
+            await (0, digitalDownloads_js_1.revokeDigitalDownloadsForOrder)(Number(orderId)).catch(() => { });
         }
         res.json({ message: 'Order status updated successfully.' });
     }

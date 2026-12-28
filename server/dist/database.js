@@ -511,6 +511,106 @@ function initDatabase() {
       FOREIGN KEY(linked_order_id) REFERENCES orders(id) ON DELETE SET NULL,
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
     );
+
+    CREATE TABLE IF NOT EXISTS project_variants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      variant_id TEXT UNIQUE NOT NULL,
+      project_slug TEXT NOT NULL,
+      project_title TEXT NOT NULL,
+      variant_type TEXT NOT NULL,
+      label TEXT NOT NULL,
+      description TEXT,
+      fulfillment_type TEXT NOT NULL DEFAULT 'physical',
+      sku TEXT UNIQUE NOT NULL,
+      price REAL NOT NULL,
+      price_paise INTEGER NOT NULL,
+      compare_at_price REAL,
+      stock_quantity INTEGER NOT NULL DEFAULT 25,
+      linked_product_id INTEGER,
+      image_url TEXT,
+      resources_json TEXT NOT NULL DEFAULT '[]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(project_slug, variant_type)
+    );
+
+    CREATE TABLE IF NOT EXISTS cart_variant_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cart_id INTEGER NOT NULL,
+      variant_id TEXT NOT NULL,
+      project_slug TEXT NOT NULL,
+      project_title TEXT NOT NULL,
+      variant_type TEXT NOT NULL,
+      label TEXT NOT NULL,
+      sku TEXT NOT NULL,
+      fulfillment_type TEXT NOT NULL,
+      price REAL NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      image_url TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(cart_id) REFERENCES carts(id) ON DELETE CASCADE,
+      UNIQUE(cart_id, variant_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS digital_downloads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      download_id TEXT UNIQUE NOT NULL,
+      order_id INTEGER NOT NULL,
+      order_number TEXT NOT NULL,
+      user_id INTEGER,
+      customer_email TEXT NOT NULL,
+      project_slug TEXT NOT NULL,
+      project_title TEXT NOT NULL,
+      variant_id TEXT NOT NULL,
+      variant_type TEXT NOT NULL,
+      resource_key TEXT NOT NULL,
+      resource_title TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      gridfs_file_id TEXT,
+      max_downloads INTEGER NOT NULL DEFAULT 5,
+      download_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      last_downloaded_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE,
+      UNIQUE(order_id, variant_id, resource_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS project_enquiries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      enquiry_number TEXT UNIQUE NOT NULL,
+      user_id INTEGER,
+      customer_name TEXT NOT NULL,
+      customer_email TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      college_or_company TEXT,
+      project_title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      controller_preference TEXT,
+      deliverable_type TEXT NOT NULL,
+      budget_range TEXT NOT NULL,
+      target_deadline TEXT,
+      requirements TEXT NOT NULL,
+      attachment_name TEXT,
+      attachment_data_url TEXT,
+      status TEXT NOT NULL DEFAULT 'Submitted',
+      quoted_amount REAL,
+      advance_amount REAL,
+      estimated_days TEXT,
+      quotation_notes TEXT,
+      quotation_sent_at TEXT,
+      customer_response_at TEXT,
+      payment_status TEXT NOT NULL DEFAULT 'Not Quoted',
+      utr_number TEXT,
+      admin_notes TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
   `);
         // Migrate columns if table already existed
         try {
@@ -523,6 +623,26 @@ function initDatabase() {
         catch (e) { }
         try {
             exports.db.exec(`ALTER TABLE order_items ADD COLUMN custom_config_json TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN variant_id TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN variant_type TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN project_slug TEXT;`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE order_items ADD COLUMN fulfillment_type TEXT DEFAULT 'physical';`);
+        }
+        catch (e) { }
+        try {
+            exports.db.exec(`ALTER TABLE orders ADD COLUMN is_digital_only INTEGER DEFAULT 0;`);
         }
         catch (e) { }
         try {

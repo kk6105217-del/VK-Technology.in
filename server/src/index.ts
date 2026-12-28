@@ -28,6 +28,8 @@ import { customersRouter } from './routes/customers.js';
 import { staffRouter } from './routes/staff.js';
 import { inventoryRouter } from './routes/inventory.js';
 import { custom3dPrintingRouter } from './routes/custom3dPrinting.js';
+import { downloadsRouter } from './routes/downloads.js';
+import { enquiriesRouter } from './routes/enquiries.js';
 import { eventBroadcaster } from './services/events.js';
 import { openApiSpec } from './openapi.js';
 import { connectToDatabase, isMongoConnected } from './config/database.js';
@@ -151,6 +153,8 @@ const routeBindings = [
   ['/inventory', inventoryRouter],
   ['/custom-3d-printing', custom3dPrintingRouter],
   ['/custom-printing', custom3dPrintingRouter],
+  ['/downloads', downloadsRouter],
+  ['/enquiries', enquiriesRouter],
 ] as const;
 
 routeBindings.forEach(([prefix, router]) => {
@@ -176,6 +180,14 @@ app.use('/api/admin/inventory', inventoryRouter);
 app.use('/api/admin/custom-3d-printing', (req, res, next) => {
   req.url = `/admin${req.url === '/' ? '/orders' : req.url}`;
   custom3dPrintingRouter(req, res, next);
+});
+app.use('/api/admin/downloads', (req, res, next) => {
+  req.url = `/admin${req.url === '/' ? '/all' : req.url}`;
+  downloadsRouter(req, res, next);
+});
+app.use('/api/admin/enquiries', (req, res, next) => {
+  req.url = `/admin${req.url === '/' ? '/all' : req.url}`;
+  enquiriesRouter(req, res, next);
 });
 app.use('/api/admin/dashboard', (req, res, next) => {
   req.url = '/admin/stats';

@@ -1,10 +1,23 @@
 import { Router, Request, Response } from 'express';
+import multer from 'multer';
 import { db, recordAuditLog } from '../database.js';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middleware/auth.js';
 import { isMongoConnected } from '../config/database.js';
 import { Product as MongoProduct } from '../models/Product.js';
 import { PROJECT_SLUG_TO_PRODUCT_SKU } from '../config/projectKitProducts.js';
 import { setDynamicCacheControl } from '../utils/cache.js';
+import {
+  ensureVariantsForProject,
+  getVariantsForProject,
+  getProjectVariantById,
+  upsertProjectVariantRecord,
+} from '../services/projectVariantSeeder.js';
+import { storeProjectResourceFile } from '../services/digitalDownloads.js';
+
+const resourceUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+});
 
 export const projectsRouter = Router();
 
@@ -163,7 +176,125 @@ projectsRouter.get('/admin/all', authenticateToken, requireRole(['SUPER_ADMIN', 
   }
 });
 
-// GET /:slug - Public single project with components & linked store kit product
+// Admin: Get all purchase variants for a specific project slug
+projectsRouter.get('/admin/:slug/variants', authenticateToken, requireRole(['SUPER_ADMIN', 'PRODUCT_MANAGER']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const project = db.prepare(`SELECT * FROM projects WHERE slug = ?`).get(req.params.slug) as any;
+    if (!project) {
+      return res.status(404).json({ error: 'DIY Project not found' });
+    }
+    const kitMap = await resolveProjectKitMap([project.slug]);
+    await ensureVariantsForProject(project, kitMap[project.slug] || null);
+    const variants = await getVariantsForProject(project.slug, true);
+    res.json({ variants });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to load project variants', details: err.message });
+  }
+});
+
+// Admin: Update a purchase variant price, stock, description, or active state
+projectsRouter.put('/admin/variants/:variantId', authenticateToken, requireRole(['SUPER_ADMIN', 'PRODUCT_MANAGER']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { variantId } = req.params;
+    const { label, description, price, compare_at_price, stock_quantity, is_active } = req.body || {};
+
+    if (price !== undefined && (!Number.isFinite(Number(price)) || Number(price) < 0)) {
+      return res.status(400).json({ error: 'Price must be a valid non-negative number.' });
+    }
+    if (stock_quantity !== undefined && (!Number.isInteger(Number(stock_quantity)) || Number(stock_quantity) < 0)) {
+      return res.status(400).json({ error: 'Stock quantity must be a non-negative integer.' });
+    }
+
+    const updated = await upsertProjectVariantRecord({
+      variant_id: String(variantId),
+      ...(label !== undefined ? { label: String(label).trim() } : {}),
+      ...(description !== undefined ? { description: String(description).trim() } : {}),
+      ...(price !== undefined ? { price: Number(price) } : {}),
+      ...(compare_at_price !== undefined ? { compare_at_price: compare_at_price === null ? null : Number(compare_at_price) } : {}),
+      ...(stock_quantity !== undefined ? { stock_quantity: Number(stock_quantity) } : {}),
+      ...(is_active !== undefined ? { is_active: Boolean(is_active) } : {}),
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Project variant not found' });
+    }
+
+    recordAuditLog(req.user?.email || 'admin', 'update_project_variant', 'project_variant', variantId, {
+      price: updated.price,
+      stock_quantity: updated.stock_quantity,
+      is_active: updated.is_active,
+    });
+    res.json({ message: 'Project variant updated', variant: updated });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to update project variant', details: err.message });
+  }
+});
+
+// Admin: Upload a real PDF/PPTX/ZIP/INO/SVG digital resource file to a digital variant
+projectsRouter.post('/admin/variants/:variantId/upload', authenticateToken, requireRole(['SUPER_ADMIN', 'PRODUCT_MANAGER']), resourceUpload.single('file'), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { variantId } = req.params;
+    const variant = await getProjectVariantById(String(variantId));
+    if (!variant) {
+      return res.status(404).json({ error: 'Project variant not found' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please select a resource file (PDF, PPTX, ZIP, INO, SVG, PNG).' });
+    }
+
+    const ext = (req.file.originalname.split('.').pop() || '').toLowerCase();
+    const allowedExts = ['pdf', 'pptx', 'ppt', 'zip', 'ino', 'c', 'cpp', 'py', 'txt', 'svg', 'png'];
+    if (!allowedExts.includes(ext)) {
+      return res.status(400).json({ error: `Unsupported resource extension ".${ext}". Allowed: ${allowedExts.join(', ')}` });
+    }
+
+    const resourceKey = String(req.body?.resource_key || `${ext}-${Date.now()}`).trim();
+    const title = String(req.body?.title || req.file.originalname).trim();
+    const description = String(req.body?.description || 'Verified downloadable resource uploaded by VK Technology.').trim();
+
+    const gridfsRef = await storeProjectResourceFile({
+      buffer: req.file.buffer,
+      fileName: req.file.originalname,
+      mimeType: req.file.mimetype || 'application/octet-stream',
+      variantId: variant.variant_id,
+      resourceKey,
+    });
+
+    const existingResources = [...(variant.resources || [])];
+    const idx = existingResources.findIndex((r) => r.resource_key === resourceKey);
+    const nextItem = {
+      resource_key: resourceKey,
+      title,
+      format: ext.toUpperCase(),
+      description,
+      file_name: req.file.originalname,
+      mime_type: req.file.mimetype || 'application/octet-stream',
+      gridfs_file_id: gridfsRef,
+      preview_excerpt: `Uploaded resource (${(req.file.size / 1024).toFixed(1)} KB)`,
+    };
+    if (idx >= 0) {
+      existingResources[idx] = nextItem;
+    } else {
+      existingResources.push(nextItem);
+    }
+
+    const updated = await upsertProjectVariantRecord({
+      variant_id: variant.variant_id,
+      resources: existingResources,
+    });
+
+    recordAuditLog(req.user?.email || 'admin', 'upload_project_resource', 'project_variant', variant.variant_id, {
+      resourceKey,
+      fileName: req.file.originalname,
+      fileSize: req.file.size,
+    });
+    res.json({ message: 'Digital resource uploaded & attached successfully', variant: updated });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to upload project resource', details: err.message });
+  }
+});
+
+// GET /:slug - Public single project with components, purchase variants & linked store kit product
 projectsRouter.get('/:slug', async (req: Request, res: Response) => {
   try {
     setDynamicCacheControl(res);
@@ -185,13 +316,29 @@ projectsRouter.get('/:slug', async (req: Request, res: Response) => {
     `).all(project.id);
 
     const kitMap = await resolveProjectKitMap([project.slug]);
+    const variants = await ensureVariantsForProject(project, kitMap[project.slug] || null);
+
+    // Strip internal storage references before returning public resource previews
+    const publicVariants = variants.map((v) => ({
+      ...v,
+      resources: (v.resources || []).map((r) => ({
+        resource_key: r.resource_key,
+        title: r.title,
+        format: r.format,
+        description: r.description,
+        file_name: r.file_name,
+        preview_excerpt: r.preview_excerpt || '',
+        requires_purchase: true,
+      })),
+    }));
 
     res.json({
       project: {
         ...project,
-        kit_product: kitMap[project.slug] || null
+        kit_product: kitMap[project.slug] || null,
       },
-      components
+      components,
+      variants: publicVariants,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to fetch project details', details: err.message });

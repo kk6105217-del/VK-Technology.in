@@ -1,13 +1,23 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.projectsRouter = void 0;
 const express_1 = require("express");
+const multer_1 = __importDefault(require("multer"));
 const database_js_1 = require("../database.js");
 const auth_js_1 = require("../middleware/auth.js");
 const database_js_2 = require("../config/database.js");
 const Product_js_1 = require("../models/Product.js");
 const projectKitProducts_js_1 = require("../config/projectKitProducts.js");
 const cache_js_1 = require("../utils/cache.js");
+const projectVariantSeeder_js_1 = require("../services/projectVariantSeeder.js");
+const digitalDownloads_js_1 = require("../services/digitalDownloads.js");
+const resourceUpload = (0, multer_1.default)({
+    storage: multer_1.default.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024 },
+});
 exports.projectsRouter = (0, express_1.Router)();
 async function resolveProjectKitMap(projectSlugs) {
     const result = {};
@@ -143,7 +153,116 @@ exports.projectsRouter.get('/admin/all', auth_js_1.authenticateToken, (0, auth_j
         res.status(500).json({ error: 'Failed to fetch admin projects', details: err.message });
     }
 });
-// GET /:slug - Public single project with components & linked store kit product
+// Admin: Get all purchase variants for a specific project slug
+exports.projectsRouter.get('/admin/:slug/variants', auth_js_1.authenticateToken, (0, auth_js_1.requireRole)(['SUPER_ADMIN', 'PRODUCT_MANAGER']), async (req, res) => {
+    try {
+        const project = database_js_1.db.prepare(`SELECT * FROM projects WHERE slug = ?`).get(req.params.slug);
+        if (!project) {
+            return res.status(404).json({ error: 'DIY Project not found' });
+        }
+        const kitMap = await resolveProjectKitMap([project.slug]);
+        await (0, projectVariantSeeder_js_1.ensureVariantsForProject)(project, kitMap[project.slug] || null);
+        const variants = await (0, projectVariantSeeder_js_1.getVariantsForProject)(project.slug, true);
+        res.json({ variants });
+    }
+    catch (err) {
+        res.status(500).json({ error: 'Failed to load project variants', details: err.message });
+    }
+});
+// Admin: Update a purchase variant price, stock, description, or active state
+exports.projectsRouter.put('/admin/variants/:variantId', auth_js_1.authenticateToken, (0, auth_js_1.requireRole)(['SUPER_ADMIN', 'PRODUCT_MANAGER']), async (req, res) => {
+    try {
+        const { variantId } = req.params;
+        const { label, description, price, compare_at_price, stock_quantity, is_active } = req.body || {};
+        if (price !== undefined && (!Number.isFinite(Number(price)) || Number(price) < 0)) {
+            return res.status(400).json({ error: 'Price must be a valid non-negative number.' });
+        }
+        if (stock_quantity !== undefined && (!Number.isInteger(Number(stock_quantity)) || Number(stock_quantity) < 0)) {
+            return res.status(400).json({ error: 'Stock quantity must be a non-negative integer.' });
+        }
+        const updated = await (0, projectVariantSeeder_js_1.upsertProjectVariantRecord)({
+            variant_id: String(variantId),
+            ...(label !== undefined ? { label: String(label).trim() } : {}),
+            ...(description !== undefined ? { description: String(description).trim() } : {}),
+            ...(price !== undefined ? { price: Number(price) } : {}),
+            ...(compare_at_price !== undefined ? { compare_at_price: compare_at_price === null ? null : Number(compare_at_price) } : {}),
+            ...(stock_quantity !== undefined ? { stock_quantity: Number(stock_quantity) } : {}),
+            ...(is_active !== undefined ? { is_active: Boolean(is_active) } : {}),
+        });
+        if (!updated) {
+            return res.status(404).json({ error: 'Project variant not found' });
+        }
+        (0, database_js_1.recordAuditLog)(req.user?.email || 'admin', 'update_project_variant', 'project_variant', variantId, {
+            price: updated.price,
+            stock_quantity: updated.stock_quantity,
+            is_active: updated.is_active,
+        });
+        res.json({ message: 'Project variant updated', variant: updated });
+    }
+    catch (err) {
+        res.status(500).json({ error: 'Failed to update project variant', details: err.message });
+    }
+});
+// Admin: Upload a real PDF/PPTX/ZIP/INO/SVG digital resource file to a digital variant
+exports.projectsRouter.post('/admin/variants/:variantId/upload', auth_js_1.authenticateToken, (0, auth_js_1.requireRole)(['SUPER_ADMIN', 'PRODUCT_MANAGER']), resourceUpload.single('file'), async (req, res) => {
+    try {
+        const { variantId } = req.params;
+        const variant = await (0, projectVariantSeeder_js_1.getProjectVariantById)(String(variantId));
+        if (!variant) {
+            return res.status(404).json({ error: 'Project variant not found' });
+        }
+        if (!req.file) {
+            return res.status(400).json({ error: 'Please select a resource file (PDF, PPTX, ZIP, INO, SVG, PNG).' });
+        }
+        const ext = (req.file.originalname.split('.').pop() || '').toLowerCase();
+        const allowedExts = ['pdf', 'pptx', 'ppt', 'zip', 'ino', 'c', 'cpp', 'py', 'txt', 'svg', 'png'];
+        if (!allowedExts.includes(ext)) {
+            return res.status(400).json({ error: `Unsupported resource extension ".${ext}". Allowed: ${allowedExts.join(', ')}` });
+        }
+        const resourceKey = String(req.body?.resource_key || `${ext}-${Date.now()}`).trim();
+        const title = String(req.body?.title || req.file.originalname).trim();
+        const description = String(req.body?.description || 'Verified downloadable resource uploaded by VK Technology.').trim();
+        const gridfsRef = await (0, digitalDownloads_js_1.storeProjectResourceFile)({
+            buffer: req.file.buffer,
+            fileName: req.file.originalname,
+            mimeType: req.file.mimetype || 'application/octet-stream',
+            variantId: variant.variant_id,
+            resourceKey,
+        });
+        const existingResources = [...(variant.resources || [])];
+        const idx = existingResources.findIndex((r) => r.resource_key === resourceKey);
+        const nextItem = {
+            resource_key: resourceKey,
+            title,
+            format: ext.toUpperCase(),
+            description,
+            file_name: req.file.originalname,
+            mime_type: req.file.mimetype || 'application/octet-stream',
+            gridfs_file_id: gridfsRef,
+            preview_excerpt: `Uploaded resource (${(req.file.size / 1024).toFixed(1)} KB)`,
+        };
+        if (idx >= 0) {
+            existingResources[idx] = nextItem;
+        }
+        else {
+            existingResources.push(nextItem);
+        }
+        const updated = await (0, projectVariantSeeder_js_1.upsertProjectVariantRecord)({
+            variant_id: variant.variant_id,
+            resources: existingResources,
+        });
+        (0, database_js_1.recordAuditLog)(req.user?.email || 'admin', 'upload_project_resource', 'project_variant', variant.variant_id, {
+            resourceKey,
+            fileName: req.file.originalname,
+            fileSize: req.file.size,
+        });
+        res.json({ message: 'Digital resource uploaded & attached successfully', variant: updated });
+    }
+    catch (err) {
+        res.status(500).json({ error: 'Failed to upload project resource', details: err.message });
+    }
+});
+// GET /:slug - Public single project with components, purchase variants & linked store kit product
 exports.projectsRouter.get('/:slug', async (req, res) => {
     try {
         (0, cache_js_1.setDynamicCacheControl)(res);
@@ -163,12 +282,27 @@ exports.projectsRouter.get('/:slug', async (req, res) => {
       WHERE pc.project_id = ?
     `).all(project.id);
         const kitMap = await resolveProjectKitMap([project.slug]);
+        const variants = await (0, projectVariantSeeder_js_1.ensureVariantsForProject)(project, kitMap[project.slug] || null);
+        // Strip internal storage references before returning public resource previews
+        const publicVariants = variants.map((v) => ({
+            ...v,
+            resources: (v.resources || []).map((r) => ({
+                resource_key: r.resource_key,
+                title: r.title,
+                format: r.format,
+                description: r.description,
+                file_name: r.file_name,
+                preview_excerpt: r.preview_excerpt || '',
+                requires_purchase: true,
+            })),
+        }));
         res.json({
             project: {
                 ...project,
-                kit_product: kitMap[project.slug] || null
+                kit_product: kitMap[project.slug] || null,
             },
-            components
+            components,
+            variants: publicVariants,
         });
     }
     catch (err) {

@@ -65,11 +65,25 @@ const CustomPrintCartItemSchema = new mongoose_1.Schema({
     printing_subtotal: { type: Number, required: true },
     added_at: { type: Date, default: Date.now },
 });
+const VariantCartItemSchema = new mongoose_1.Schema({
+    variant_id: { type: String, required: true },
+    project_slug: { type: String, required: true },
+    project_title: { type: String, required: true },
+    variant_type: { type: String, required: true },
+    label: { type: String, required: true },
+    sku: { type: String, required: true },
+    fulfillment_type: { type: String, enum: ['physical', 'digital'], required: true },
+    price: { type: Number, required: true },
+    quantity: { type: Number, required: true, min: 1, default: 1 },
+    image_url: { type: String, default: '' },
+    added_at: { type: Date, default: Date.now },
+});
 const CartSchema = new mongoose_1.Schema({
     customer_id: { type: Number, index: true },
     session_id: { type: String, index: true },
     items: { type: [CartItemSchema], default: [] },
     custom_items: { type: [CustomPrintCartItemSchema], default: [] },
+    variant_items: { type: [VariantCartItemSchema], default: [] },
 }, {
     timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
 });

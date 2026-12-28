@@ -38,8 +38,12 @@ const mongoose_1 = __importStar(require("mongoose"));
 const OrderItemSchema = new mongoose_1.Schema({
     product_id: { type: Number, required: false },
     product_ref: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product' },
-    item_type: { type: String, enum: ['product', 'custom_3d_print'], default: 'product' },
+    item_type: { type: String, enum: ['product', 'custom_3d_print', 'project_variant'], default: 'product' },
     custom_order_id: { type: String },
+    variant_id: { type: String },
+    variant_type: { type: String },
+    project_slug: { type: String },
+    fulfillment_type: { type: String, enum: ['physical', 'digital'], default: 'physical' },
     custom_config: { type: mongoose_1.Schema.Types.Mixed },
     name: { type: String, required: true },
     sku: { type: String, required: true },

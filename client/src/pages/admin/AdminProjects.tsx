@@ -1,13 +1,69 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
-import { Project } from '../../types';
-import { Plus, Edit, Trash2, Check, X, Wrench, Layers, ExternalLink } from 'lucide-react';
+import { Project, ProjectVariant } from '../../types';
+import { Plus, Edit, Trash2, Wrench, Layers, Upload, Check } from 'lucide-react';
 
 export const AdminProjects: React.FC = () => {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<any>(null);
+  const [variantModalProject, setVariantModalProject] = useState<Project | null>(null);
+  const [variants, setVariants] = useState<ProjectVariant[]>([]);
+  const [variantsLoading, setVariantsLoading] = useState(false);
+  const [savingVariantId, setSavingVariantId] = useState<string | null>(null);
+
+  const openVariantModal = async (proj: Project) => {
+    setVariantModalProject(proj);
+    try {
+      setVariantsLoading(true);
+      const res = await api.projects.adminGetVariants(proj.slug);
+      setVariants(res.variants || []);
+    } catch (err: any) {
+      alert(err.message || 'Failed to load project variants');
+    } finally {
+      setVariantsLoading(false);
+    }
+  };
+
+  const handleSaveVariant = async (v: ProjectVariant) => {
+    try {
+      setSavingVariantId(v.variant_id);
+      await api.projects.adminUpdateVariant(v.variant_id, {
+        label: v.label,
+        price: v.price,
+        stock_quantity: v.stock_quantity,
+        is_active: v.is_active,
+      });
+      if (variantModalProject) {
+        const res = await api.projects.adminGetVariants(variantModalProject.slug);
+        setVariants(res.variants || []);
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to save variant');
+    } finally {
+      setSavingVariantId(null);
+    }
+  };
+
+  const handleUploadVariantFile = async (v: ProjectVariant, file: File) => {
+    try {
+      setSavingVariantId(v.variant_id);
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('title', `${v.project_title} - ${file.name}`);
+      fd.append('resource_key', v.resources?.[0]?.resource_key || 'primary');
+      await api.projects.adminUploadVariantResource(v.variant_id, fd);
+      if (variantModalProject) {
+        const res = await api.projects.adminGetVariants(variantModalProject.slug);
+        setVariants(res.variants || []);
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to upload resource file');
+    } finally {
+      setSavingVariantId(null);
+    }
+  };
 
   useEffect(() => {
     loadProjects();
@@ -137,6 +193,14 @@ export const AdminProjects: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-right space-x-2">
+                      <button
+                        onClick={() => openVariantModal(proj)}
+                        className="px-2 py-1 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded font-semibold inline-flex items-center gap-1"
+                        title="Manage Variants & Digital Files"
+                      >
+                        <Layers size={13} />
+                        <span>Variants</span>
+                      </button>
                       <button
                         onClick={() => handleOpenModal(proj)}
                         className="p-1.5 text-blue-600 hover:bg-blue-50 rounded"
@@ -285,6 +349,131 @@ export const AdminProjects: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Variants & Digital Resource Upload Modal */}
+      {variantModalProject && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-3xl w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto text-left">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h3 className="font-extrabold text-base text-gray-900">
+                  Purchase Variants & Digital Files — {variantModalProject.title}
+                </h3>
+                <p className="text-[11px] text-gray-500">
+                  Set pricing & stock for physical options and upload PDF/PPTX/ZIP/INO/SVG deliverables for digital bundles.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantModalProject(null)}
+                className="px-3 py-1 bg-gray-100 hover:bg-gray-200 rounded text-xs font-bold"
+              >
+                Close
+              </button>
+            </div>
+
+            {variantsLoading ? (
+              <div className="p-8 text-center text-xs text-gray-500">Loading purchase variants...</div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                {variants.map((v, idx) => (
+                  <div key={v.variant_id} className="border border-gray-200 rounded-lg p-3.5 bg-gray-50/70 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-gray-900">{v.label}</span>
+                        <span className={`ml-2 text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
+                          v.fulfillment_type === 'digital' ? 'bg-indigo-100 text-indigo-800' : 'bg-emerald-100 text-emerald-800'
+                        }`}>
+                          {v.fulfillment_type}
+                        </span>
+                        <span className="ml-2 text-[10px] font-mono text-gray-400">{v.sku}</span>
+                      </div>
+                      <label className="flex items-center gap-1.5 font-semibold text-gray-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={v.is_active}
+                          onChange={(e) => {
+                            const copy = [...variants];
+                            copy[idx] = { ...v, is_active: e.target.checked };
+                            setVariants(copy);
+                          }}
+                        />
+                        <span>Active</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                      <div>
+                        <label className="block font-semibold text-gray-600 mb-1">Price (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={v.price}
+                          onChange={(e) => {
+                            const copy = [...variants];
+                            copy[idx] = { ...v, price: Number(e.target.value) };
+                            setVariants(copy);
+                          }}
+                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-gray-600 mb-1">
+                          {v.fulfillment_type === 'digital' ? 'Stock (Digital Unlimited)' : 'Physical Stock Qty'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          disabled={v.fulfillment_type === 'digital'}
+                          value={v.stock_quantity}
+                          onChange={(e) => {
+                            const copy = [...variants];
+                            copy[idx] = { ...v, stock_quantity: Number(e.target.value) };
+                            setVariants(copy);
+                          }}
+                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded bg-white disabled:bg-gray-100"
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveVariant(v)}
+                          disabled={savingVariantId === v.variant_id}
+                          className="flex-1 bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold px-3 py-1.5 rounded flex items-center justify-center gap-1"
+                        >
+                          <Check size={13} />
+                          <span>{savingVariantId === v.variant_id ? 'Saving...' : 'Save'}</span>
+                        </button>
+                        {v.fulfillment_type === 'digital' && (
+                          <label className="cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1.5 rounded flex items-center gap-1">
+                            <Upload size={13} />
+                            <span>Upload File</span>
+                            <input
+                              type="file"
+                              accept=".pdf,.pptx,.ppt,.zip,.ino,.c,.cpp,.py,.txt,.svg,.png"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleUploadVariantFile(v, f);
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    {v.fulfillment_type === 'digital' && v.resources?.length > 0 && (
+                      <div className="text-[11px] text-gray-600 bg-white border border-gray-200 rounded p-2">
+                        Attached resources: {v.resources.map((r) => `${r.file_name} (${r.format})`).join(', ')}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -10,7 +10,9 @@ import {
   Tag,
   AlertCircle,
   Box,
-  Sliders
+  Sliders,
+  Download,
+  Cpu
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
@@ -20,9 +22,12 @@ export const CartPage: React.FC = () => {
   const {
     items,
     customItems,
+    variantItems,
     subtotal,
     productSubtotal,
     customPrintSubtotal,
+    variantSubtotal,
+    isDigitalOnly,
     count,
     appliedCoupon,
     couponEligible,
@@ -32,6 +37,8 @@ export const CartPage: React.FC = () => {
     pendingKeys,
     updateQuantity,
     removeFromCart,
+    updateVariantQuantity,
+    removeVariantFromCart,
     updateCustomPrintItem,
     removeCustomPrintItem,
     clearCart,
@@ -87,6 +94,24 @@ export const CartPage: React.FC = () => {
     }
   };
 
+  const handleSafeVariantQty = async (variantId: string, nextQty: number) => {
+    setCartActionError('');
+    try {
+      await updateVariantQuantity(variantId, nextQty);
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to update project option quantity.');
+    }
+  };
+
+  const handleSafeVariantRemove = async (variantId: string) => {
+    setCartActionError('');
+    try {
+      await removeVariantFromCart(variantId);
+    } catch (err: any) {
+      setCartActionError(err.message || 'Unable to remove project option.');
+    }
+  };
+
   const freeShippingThreshold = 999;
   const freeShippingDifference = Math.max(0, freeShippingThreshold - subtotal);
   const freeShippingProgress = Math.min(100, (subtotal / freeShippingThreshold) * 100);
@@ -128,7 +153,7 @@ export const CartPage: React.FC = () => {
     await removeFromCart(item.product_id);
   };
 
-  if (items.length === 0 && customItems.length === 0) {
+  if (items.length === 0 && customItems.length === 0 && variantItems.length === 0) {
     return (
       <div className="bg-[#eaeded] min-h-screen py-8 sm:py-12">
         <div className="max-w-4xl mx-auto px-4">
@@ -164,9 +189,14 @@ export const CartPage: React.FC = () => {
   return (
     <div className="bg-[#eaeded] min-h-screen py-4 sm:py-6 text-left">
       <div className="max-w-[1400px] mx-auto px-2 sm:px-4">
-        {/* Free Shipping Notification Bar */}
+        {/* Free Shipping / Digital Delivery Notification Bar */}
         <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 mb-4">
-          {freeShippingDifference === 0 ? (
+          {isDigitalOnly ? (
+            <div className="flex items-center text-xs font-bold text-indigo-900 space-x-2">
+              <Download size={18} className="text-indigo-600" />
+              <span>Digital Resources Order — <strong>₹0 Shipping Fee</strong> & Instant Authorized Download Access after payment verification.</span>
+            </div>
+          ) : freeShippingDifference === 0 ? (
             <div className="flex items-center text-xs font-bold text-emerald-800 space-x-2">
               <CheckCircle2 size={18} className="text-emerald-600" />
               <span>Congratulations! Your order qualifies for <strong>FREE Delivery</strong> across India.</span>
@@ -429,6 +459,95 @@ export const CartPage: React.FC = () => {
               </div>
             )}
 
+            {/* Project Purchase Variants & Digital Bundles */}
+            {variantItems.length > 0 && (
+              <div className={items.length > 0 || customItems.length > 0 ? 'mt-6 pt-5 border-t-2 border-indigo-200' : ''}>
+                <div className="flex items-center justify-between mb-3">
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800">
+                    <Cpu size={13} className="mr-1.5" />
+                    Engineering Project Kits & Digital Resources ({variantItems.length})
+                  </span>
+                  <Link to="/projects" className="text-xs text-vk-blue hover:underline font-semibold">
+                    + Browse More Projects
+                  </Link>
+                </div>
+
+                <div className="divide-y divide-indigo-100 bg-indigo-50/40 rounded-lg border border-indigo-200/80 px-4">
+                  {variantItems.map((v) => {
+                    const busy = pendingKeys.includes(`var:${v.variant_id}`);
+                    const isDigital = v.fulfillment_type === 'digital';
+                    return (
+                      <div key={v.variant_id} className="py-4 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
+                        <div className="space-y-1 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link to={`/projects/${v.project_slug}`} className="font-bold text-sm text-gray-900 hover:text-amber-700">
+                              {v.project_title}
+                            </Link>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                              isDigital ? 'bg-indigo-600 text-white' : 'bg-emerald-100 text-emerald-800'
+                            }`}>
+                              {isDigital ? 'Digital Download' : 'Physical Hardware'}
+                            </span>
+                          </div>
+                          <div className="text-xs font-semibold text-indigo-900">{v.label}</div>
+                          <div className="text-[11px] text-gray-500 font-mono">SKU: {v.sku}</div>
+                          {isDigital && (
+                            <p className="text-[11px] text-indigo-700 font-medium">
+                              Unlocks signed file download links in Account → Downloads right after payment.
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-3 pt-2 text-xs">
+                            {!isDigital ? (
+                              <div className="flex items-center border border-gray-300 bg-white rounded overflow-hidden">
+                                <button
+                                  onClick={() => handleSafeVariantQty(v.variant_id, v.quantity - 1)}
+                                  disabled={busy}
+                                  className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 disabled:opacity-40"
+                                >
+                                  -
+                                </button>
+                                <span className="px-3 py-1 font-bold text-gray-800">{v.quantity}</span>
+                                <button
+                                  onClick={() => handleSafeVariantQty(v.variant_id, v.quantity + 1)}
+                                  disabled={v.quantity >= v.stock_quantity || busy}
+                                  className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 disabled:opacity-40"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-gray-600 font-semibold">License Qty: 1 (Instant Access)</span>
+                            )}
+
+                            <span className="text-gray-300">|</span>
+
+                            <button
+                              onClick={() => handleSafeVariantRemove(v.variant_id)}
+                              disabled={busy}
+                              className="text-red-600 hover:underline flex items-center space-x-1 disabled:opacity-40"
+                            >
+                              <Trash2 size={13} />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="text-left sm:text-right shrink-0">
+                          <div className="text-base font-extrabold text-gray-900">
+                            ₹{(v.price * v.quantity).toLocaleString('en-IN')}
+                          </div>
+                          {!isDigital && v.quantity > 1 && (
+                            <div className="text-[11px] text-gray-500">₹{v.price} each</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Subtotal Footer */}
             <div className="text-right pt-4 border-t border-gray-200 text-sm">
               <span>Subtotal ({count} items): </span>
@@ -447,18 +566,28 @@ export const CartPage: React.FC = () => {
               </h3>
 
               <div className="space-y-2 text-xs text-gray-700">
-                {items.length > 0 && customItems.length > 0 && (
+                {(items.length > 0 && (customItems.length > 0 || variantItems.length > 0)) || (customItems.length > 0 && variantItems.length > 0) ? (
                   <>
-                    <div className="flex justify-between text-gray-500">
-                      <span>Standard Products Subtotal:</span>
-                      <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
-                    </div>
-                    <div className="flex justify-between text-amber-800">
-                      <span>Custom 3D Printing Subtotal:</span>
-                      <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
-                    </div>
+                    {productSubtotal > 0 && (
+                      <div className="flex justify-between text-gray-500">
+                        <span>Standard Products Subtotal:</span>
+                        <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
+                    {customPrintSubtotal > 0 && (
+                      <div className="flex justify-between text-amber-800">
+                        <span>Custom 3D Printing Subtotal:</span>
+                        <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
+                    {variantSubtotal > 0 && (
+                      <div className="flex justify-between text-indigo-800">
+                        <span>Project Kits & Resources Subtotal:</span>
+                        <span>₹{variantSubtotal.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
                   </>
-                )}
+                ) : null}
 
                 <div className="flex justify-between">
                   <span>Items Subtotal:</span>

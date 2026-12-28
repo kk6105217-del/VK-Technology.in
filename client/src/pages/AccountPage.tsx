@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import {
   User,
   Package,
@@ -10,18 +10,30 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
-  ShieldCheck
+  ShieldCheck,
+  Download,
+  Wrench
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
-import { Address } from '../types';
+import { Address, DigitalDownloadItem, ProjectEnquiry } from '../types';
 
 export const AccountPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user, isAdmin, isLoading, refreshUser } = useAuth();
 
-  const [activeSection, setActiveSection] = useState<'profile' | 'addresses' | 'security'>('profile');
+  const initialTab = searchParams.get('tab');
+  const [activeSection, setActiveSection] = useState<'profile' | 'addresses' | 'security' | 'downloads' | 'enquiries'>(
+    initialTab === 'downloads' || initialTab === 'enquiries' || initialTab === 'addresses' || initialTab === 'security'
+      ? initialTab
+      : 'profile'
+  );
   const [addresses, setAddresses] = useState<Address[]>([]);
+  const [downloads, setDownloads] = useState<DigitalDownloadItem[]>([]);
+  const [enquiries, setEnquiries] = useState<ProjectEnquiry[]>([]);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState('');
 
   // Profile fields
   const [fullName, setFullName] = useState(user?.full_name || '');
@@ -49,6 +61,13 @@ export const AccountPage: React.FC = () => {
   });
 
   useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'downloads' || t === 'enquiries' || t === 'addresses' || t === 'security' || t === 'profile') {
+      setActiveSection(t);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
     if (isLoading) return;
     if (!user) {
       navigate('/login?redirect=/account');
@@ -57,6 +76,8 @@ export const AccountPage: React.FC = () => {
     setFullName(user.full_name);
     setPhone(user.phone || '');
     loadAddresses();
+    loadDownloads();
+    loadEnquiries();
   }, [user, isLoading]);
 
   const loadAddresses = async () => {
@@ -64,6 +85,37 @@ export const AccountPage: React.FC = () => {
       const res = await api.auth.getAddresses();
       setAddresses(res.addresses || []);
     } catch (e) {}
+  };
+
+  const loadDownloads = async () => {
+    try {
+      const res = await api.downloads.getMy();
+      setDownloads(res.downloads || []);
+    } catch {}
+  };
+
+  const loadEnquiries = async () => {
+    try {
+      const res = await api.enquiries.getMy();
+      setEnquiries(res.enquiries || []);
+    } catch {}
+  };
+
+  const handleAuthorizedDownload = async (item: DigitalDownloadItem) => {
+    setDownloadError('');
+    try {
+      setDownloadingId(item.download_id);
+      const tokenRes = await api.downloads.requestToken(item.download_id);
+      const fullUrl = api.downloads.resolveDirectUrl(tokenRes.download_url);
+      window.open(fullUrl, '_blank', 'noopener');
+      setTimeout(() => {
+        loadDownloads();
+      }, 1200);
+    } catch (err: any) {
+      setDownloadError(err.message || 'Unable to unlock download link.');
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
@@ -158,7 +210,7 @@ export const AccountPage: React.FC = () => {
         </div>
 
         {/* Shortcuts cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           <Link
             to="/orders"
             className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 hover:border-amber-400 transition flex items-center space-x-3"
@@ -171,6 +223,19 @@ export const AccountPage: React.FC = () => {
               <span className="text-xs text-gray-500">Track shipments, view invoices</span>
             </div>
           </Link>
+
+          <button
+            onClick={() => setActiveSection('downloads')}
+            className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 hover:border-indigo-400 transition flex items-center space-x-3 text-left w-full"
+          >
+            <div className="p-3 bg-indigo-50 text-indigo-700 rounded-lg">
+              <Download size={24} />
+            </div>
+            <div>
+              <strong className="block text-sm text-gray-900">Digital Downloads</strong>
+              <span className="text-xs text-gray-500">{downloads.length} unlocked resources</span>
+            </div>
+          </button>
 
           <Link
             to="/wishlist"
@@ -186,22 +251,22 @@ export const AccountPage: React.FC = () => {
           </Link>
 
           <button
-            onClick={() => setActiveSection('addresses')}
+            onClick={() => setActiveSection('enquiries')}
             className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 hover:border-amber-400 transition flex items-center space-x-3 text-left w-full"
           >
-            <div className="p-3 bg-blue-50 text-blue-700 rounded-lg">
-              <MapPin size={24} />
+            <div className="p-3 bg-emerald-50 text-emerald-700 rounded-lg">
+              <Wrench size={24} />
             </div>
             <div>
-              <strong className="block text-sm text-gray-900">Your Addresses</strong>
-              <span className="text-xs text-gray-500">{addresses.length} saved addresses</span>
+              <strong className="block text-sm text-gray-900">Custom Enquiries</strong>
+              <span className="text-xs text-gray-500">{enquiries.length} quotation requests</span>
             </div>
           </button>
         </div>
 
         {/* Tabs and Form */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-          <div className="flex border-b border-gray-200 bg-gray-50 text-xs font-bold">
+          <div className="flex flex-wrap border-b border-gray-200 bg-gray-50 text-xs font-bold">
             <button
               onClick={() => setActiveSection('profile')}
               className={`px-5 py-3 border-b-2 transition ${
@@ -209,6 +274,22 @@ export const AccountPage: React.FC = () => {
               }`}
             >
               Profile Information
+            </button>
+            <button
+              onClick={() => setActiveSection('downloads')}
+              className={`px-5 py-3 border-b-2 transition ${
+                activeSection === 'downloads' ? 'border-amber-500 text-amber-800 bg-white' : 'text-gray-600 hover:text-gray-900 border-transparent'
+              }`}
+            >
+              Digital Downloads ({downloads.length})
+            </button>
+            <button
+              onClick={() => setActiveSection('enquiries')}
+              className={`px-5 py-3 border-b-2 transition ${
+                activeSection === 'enquiries' ? 'border-amber-500 text-amber-800 bg-white' : 'text-gray-600 hover:text-gray-900 border-transparent'
+              }`}
+            >
+              Custom Project Quotes ({enquiries.length})
             </button>
             <button
               onClick={() => setActiveSection('addresses')}
@@ -274,6 +355,135 @@ export const AccountPage: React.FC = () => {
                   Save Profile Changes
                 </button>
               </form>
+            )}
+
+            {activeSection === 'downloads' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900">Your Purchased Project Reports, Code & Schematics</h3>
+                    <p className="text-[11px] text-gray-500">
+                      Protected by short-lived signed download URLs (up to 5 downloads per purchased file).
+                    </p>
+                  </div>
+                  <Link to="/projects" className="text-xs font-bold text-amber-700 hover:underline">
+                    Browse DIY Projects →
+                  </Link>
+                </div>
+
+                {downloadError && (
+                  <div className="bg-red-50 text-red-800 p-2.5 rounded border border-red-200 flex items-center gap-1.5">
+                    <AlertCircle size={14} />
+                    <span>{downloadError}</span>
+                  </div>
+                )}
+
+                {downloads.length === 0 ? (
+                  <div className="p-8 text-center bg-gray-50 border border-gray-200 rounded-lg space-y-2">
+                    <p className="text-gray-600">You have not unlocked any paid digital project downloads yet.</p>
+                    <Link
+                      to="/projects"
+                      className="inline-block bg-amber-400 hover:bg-amber-500 text-gray-950 font-bold px-4 py-2 rounded text-xs"
+                    >
+                      Explore Project Reports & Code
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {downloads.map((d) => {
+                      const remaining = Math.max(0, d.max_downloads - d.download_count);
+                      const disabled = d.status === 'revoked' || remaining <= 0 || downloadingId === d.download_id;
+                      return (
+                        <div
+                          key={d.download_id}
+                          className="p-4 border border-gray-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/60"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <strong className="text-sm text-gray-900">{d.resource_title}</strong>
+                              <span className="font-mono text-[10px] bg-white border border-gray-200 px-1.5 py-0.5 rounded">
+                                Order #{d.order_number}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                  d.status === 'active'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-red-100 text-red-800'
+                                }`}
+                              >
+                                {d.status === 'active' ? `${remaining} left` : 'Revoked'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-gray-500 font-mono">{d.file_name}</p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => handleAuthorizedDownload(d)}
+                            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2 rounded text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-40"
+                          >
+                            <Download size={14} />
+                            <span>
+                              {downloadingId === d.download_id
+                                ? 'Generating Link...'
+                                : d.status === 'revoked'
+                                ? 'Revoked'
+                                : remaining <= 0
+                                ? 'Limit Reached'
+                                : 'Download File'}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeSection === 'enquiries' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900">Your Custom Project Development Enquiries</h3>
+                    <p className="text-[11px] text-gray-500">
+                      Track review milestones, administrator price quotations, and custom engineering builds.
+                    </p>
+                  </div>
+                  <Link
+                    to="/custom-project"
+                    className="bg-amber-400 hover:bg-amber-500 text-gray-950 font-bold px-3.5 py-1.5 rounded text-xs"
+                  >
+                    + New Custom Project Quote
+                  </Link>
+                </div>
+
+                {enquiries.length === 0 ? (
+                  <p className="text-gray-500">No custom project enquiries submitted under this account yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {enquiries.map((e) => (
+                      <div key={e.enquiry_number} className="p-4 border border-gray-200 rounded-lg bg-gray-50/70 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-amber-800">{e.enquiry_number}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">
+                            {e.status}
+                          </span>
+                        </div>
+                        <strong className="text-sm text-gray-900 block">{e.project_title}</strong>
+                        <p className="text-gray-600">
+                          {e.category} • Budget: {e.budget_range}
+                          {e.quoted_amount ? ` • Quoted Total: ₹${e.quoted_amount.toLocaleString('en-IN')}` : ''}
+                        </p>
+                        <Link to="/custom-project" className="inline-block text-vk-blue font-bold hover:underline pt-1">
+                          Manage / Accept Quotation →
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             {activeSection === 'addresses' && (

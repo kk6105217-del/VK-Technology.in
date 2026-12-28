@@ -7,7 +7,7 @@ import React, {
   useCallback,
   useMemo
 } from 'react';
-import { CartItem, Coupon, Product, CustomPrintCartItem } from '../types';
+import { CartItem, Coupon, Product, CustomPrintCartItem, ProjectVariantCartItem } from '../types';
 import { api, getGuestId } from '../services/api';
 import { useAuth } from './AuthContext';
 import { useCatalogSync } from '../hooks/useCatalogSync';
@@ -21,7 +21,8 @@ function roundCurrency(value: number): number {
 export function calculateClientBilling(
   items: CartItem[],
   customItems: CustomPrintCartItem[],
-  appliedCoupon: Coupon | null
+  appliedCoupon: Coupon | null,
+  variantItems: ProjectVariantCartItem[] = []
 ) {
   const productSubtotal = roundCurrency(
     items.reduce((sum, item) => sum + roundCurrency(Number(item.price || 0) * Math.max(1, Number(item.quantity || 1))), 0)
@@ -36,8 +37,21 @@ export function calculateClientBilling(
       0
     )
   );
+  const variantSubtotal = roundCurrency(
+    variantItems.reduce(
+      (sum, v) => sum + roundCurrency(Number(v.price || 0) * (v.fulfillment_type === 'digital' ? 1 : Math.max(1, Number(v.quantity || 1)))),
+      0
+    )
+  );
 
-  const subtotal = roundCurrency(productSubtotal + customPrintSubtotal);
+  const subtotal = roundCurrency(productSubtotal + customPrintSubtotal + variantSubtotal);
+
+  const hasPhysicalItems =
+    items.length > 0 ||
+    customItems.length > 0 ||
+    variantItems.some((v) => v.fulfillment_type === 'physical');
+  const totalLines = items.length + customItems.length + variantItems.length;
+  const isDigitalOnly = totalLines > 0 && !hasPhysicalItems;
 
   let discountAmount = 0;
   let couponEligible = false;
@@ -57,12 +71,15 @@ export function calculateClientBilling(
     }
   }
 
-  const shippingFee = subtotal > 0 ? (subtotal >= 999 ? 0 : 60) : 0;
+  const shippingFee = subtotal > 0 && hasPhysicalItems ? (subtotal >= 999 ? 0 : 60) : 0;
   const totalAmount = roundCurrency(Math.max(0, subtotal - discountAmount + shippingFee));
 
   return {
     productSubtotal,
     customPrintSubtotal,
+    variantSubtotal,
+    hasPhysicalItems,
+    isDigitalOnly,
     subtotal,
     discountAmount,
     couponEligible,
@@ -74,9 +91,13 @@ export function calculateClientBilling(
 interface CartContextType {
   items: CartItem[];
   customItems: CustomPrintCartItem[];
+  variantItems: ProjectVariantCartItem[];
   subtotal: number;
   productSubtotal: number;
   customPrintSubtotal: number;
+  variantSubtotal: number;
+  isDigitalOnly: boolean;
+  requiresPhysicalShipping: boolean;
   count: number;
   appliedCoupon: Coupon | null;
   couponEligible: boolean;
@@ -88,6 +109,9 @@ interface CartContextType {
   addToCart: (product: Product, quantity?: number) => Promise<void>;
   updateQuantity: (productId: number, quantity: number) => Promise<void>;
   removeFromCart: (productId: number) => Promise<void>;
+  addVariantToCart: (variantId: string, quantity?: number) => Promise<void>;
+  updateVariantQuantity: (variantId: string, quantity: number) => Promise<void>;
+  removeVariantFromCart: (variantId: string) => Promise<void>;
   addCustomPrintToCart: (payload: {
     stlFileId: string;
     material?: 'PLA';
@@ -128,6 +152,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { user } = useAuth();
   const [items, setItems] = useState<CartItem[]>([]);
   const [customItems, setCustomItems] = useState<CustomPrintCartItem[]>([]);
+  const [variantItems, setVariantItems] = useState<ProjectVariantCartItem[]>([]);
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(() => loadStoredCoupon());
   const [isLoading, setIsLoading] = useState(true);
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
@@ -160,11 +185,20 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           )
         }))
       : [];
+    const nextVariants: ProjectVariantCartItem[] = Array.isArray(data?.variant_items)
+      ? data.variant_items.map((v: any) => ({
+          ...v,
+          price: roundCurrency(Number(v.price || 0)),
+          quantity: v.fulfillment_type === 'digital' ? 1 : Math.max(1, Math.floor(Number(v.quantity || 1))),
+          total: roundCurrency(Number(v.total ?? Number(v.price || 0) * Number(v.quantity || 1)))
+        }))
+      : [];
 
     setItems(nextItems);
     setCustomItems(nextCustom);
+    setVariantItems(nextVariants);
 
-    if (nextItems.length === 0 && nextCustom.length === 0) {
+    if (nextItems.length === 0 && nextCustom.length === 0 && nextVariants.length === 0) {
       setAppliedCoupon(null);
       try {
         localStorage.removeItem(COUPON_STORAGE_KEY);
@@ -291,12 +325,31 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
+  const addVariantToCart = async (variantId: string, quantity: number = 1) => {
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    await runMutationWithKey(`var:${variantId}`, () => api.cart.addVariant(variantId, safeQty));
+  };
+
+  const updateVariantQuantity = async (variantId: string, quantity: number) => {
+    const safeQty = Math.floor(Number(quantity));
+    if (safeQty <= 0) {
+      await removeVariantFromCart(variantId);
+      return;
+    }
+    await runMutationWithKey(`var:${variantId}`, () => api.cart.updateVariant(variantId, safeQty));
+  };
+
+  const removeVariantFromCart = async (variantId: string) => {
+    await runMutationWithKey(`var:${variantId}`, () => api.cart.removeVariant(variantId));
+  };
+
   const clearCart = async () => {
     const seq = ++fetchSeqRef.current;
     await api.cart.clear();
     if (seq >= fetchSeqRef.current) {
       setItems([]);
       setCustomItems([]);
+      setVariantItems([]);
       setAppliedCoupon(null);
       try {
         localStorage.removeItem(COUPON_STORAGE_KEY);
@@ -305,15 +358,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const billing = useMemo(
-    () => calculateClientBilling(items, customItems, appliedCoupon),
-    [items, customItems, appliedCoupon]
+    () => calculateClientBilling(items, customItems, appliedCoupon, variantItems),
+    [items, customItems, appliedCoupon, variantItems]
   );
 
   const count = useMemo(
     () =>
       items.reduce((sum, item) => sum + item.quantity, 0) +
-      customItems.reduce((sum, c) => sum + c.quantity, 0),
-    [items, customItems]
+      customItems.reduce((sum, c) => sum + c.quantity, 0) +
+      variantItems.reduce((sum, v) => sum + v.quantity, 0),
+    [items, customItems, variantItems]
   );
 
   const applyCoupon = async (code: string) => {
@@ -347,9 +401,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         items,
         customItems,
+        variantItems,
         subtotal: billing.subtotal,
         productSubtotal: billing.productSubtotal,
         customPrintSubtotal: billing.customPrintSubtotal,
+        variantSubtotal: billing.variantSubtotal,
+        isDigitalOnly: billing.isDigitalOnly,
+        requiresPhysicalShipping: billing.hasPhysicalItems,
         count,
         appliedCoupon,
         couponEligible: billing.couponEligible,
@@ -361,6 +419,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addToCart,
         updateQuantity,
         removeFromCart,
+        addVariantToCart,
+        updateVariantQuantity,
+        removeVariantFromCart,
         addCustomPrintToCart,
         updateCustomPrintItem,
         removeCustomPrintItem,

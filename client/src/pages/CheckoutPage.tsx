@@ -22,7 +22,8 @@ import {
   Clock,
   Smartphone,
   Sparkles,
-  Trash2
+  Trash2,
+  Download
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
@@ -35,9 +36,12 @@ export const CheckoutPage: React.FC = () => {
   const {
     items,
     customItems,
+    variantItems,
     subtotal,
     productSubtotal,
     customPrintSubtotal,
+    variantSubtotal,
+    isDigitalOnly,
     appliedCoupon,
     discountAmount,
     shippingFee: baseShippingFee,
@@ -184,7 +188,7 @@ export const CheckoutPage: React.FC = () => {
     setPostalCode(addr.postal_code);
   }
 
-  if (items.length === 0 && customItems.length === 0 && !confirmedOrder) {
+  if (items.length === 0 && customItems.length === 0 && variantItems.length === 0 && !confirmedOrder) {
     return (
       <div className="bg-[#eaeded] min-h-screen py-12 text-center">
         <div className="max-w-md mx-auto bg-white p-8 rounded-lg shadow-sm border border-gray-200">
@@ -203,20 +207,25 @@ export const CheckoutPage: React.FC = () => {
   }
 
   // Calculate final amounts (matching server billing engine rounding)
-  const codFee = paymentMethod === 'cod' ? 40 : 0;
-  const shippingFee = baseShippingFee + codFee;
+  const codFee = paymentMethod === 'cod' && !isDigitalOnly ? 40 : 0;
+  const shippingFee = isDigitalOnly ? 0 : baseShippingFee + codFee;
   const finalPayable = Math.round((Math.max(0, subtotal - discountAmount + shippingFee) + Number.EPSILON) * 100) / 100;
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
-    if (!customerName || !customerEmail || !customerPhone || !addressLine1 || !city || !stateName || !postalCode) {
+    if (!customerName || !customerEmail || !customerPhone) {
+      setErrorMsg('Please complete all required customer contact details.');
+      return;
+    }
+
+    if (!isDigitalOnly && (!addressLine1 || !city || !stateName || !postalCode)) {
       setErrorMsg('Please complete all required customer and delivery address fields.');
       return;
     }
 
-    if (postalCode.length !== 6) {
+    if (!isDigitalOnly && postalCode.length !== 6) {
       setErrorMsg('Please enter a valid 6-digit Indian postal PIN code.');
       return;
     }
@@ -233,19 +242,28 @@ export const CheckoutPage: React.FC = () => {
       }
     }
 
-    const shippingAddress = {
-      full_name: customerName.trim(),
-      phone: customerPhone.trim(),
-      address_line1: addressLine1.trim(),
-      address_line2: addressLine2.trim() || undefined,
-      landmark: landmark.trim() || undefined,
-      city: city.trim(),
-      state: stateName.trim(),
-      postal_code: postalCode.trim()
-    };
+    const shippingAddress = isDigitalOnly
+      ? {
+          full_name: customerName.trim(),
+          phone: customerPhone.trim(),
+          address_line1: 'Digital Delivery — Instant Account Download',
+          city: 'Online',
+          state: 'India',
+          postal_code: '500000'
+        }
+      : {
+          full_name: customerName.trim(),
+          phone: customerPhone.trim(),
+          address_line1: addressLine1.trim(),
+          address_line2: addressLine2.trim() || undefined,
+          landmark: landmark.trim() || undefined,
+          city: city.trim(),
+          state: stateName.trim(),
+          postal_code: postalCode.trim()
+        };
 
     // Optionally save address
-    if (user && saveAddressToAccount) {
+    if (user && saveAddressToAccount && !isDigitalOnly) {
       api.auth.addAddress({ ...shippingAddress, is_default: false }).catch(() => {});
     }
 
@@ -267,6 +285,7 @@ export const CheckoutPage: React.FC = () => {
           printQuality: c.print_quality,
           quantity: c.quantity
         })),
+        variant_items: variantItems.map(v => ({ variant_id: v.variant_id, quantity: v.quantity })),
         coupon_code: appliedCoupon?.code,
         payment_method: paymentMethod,
         utr_number: paymentMethod === 'upi_qr' ? utrNumber.trim() : undefined,
@@ -559,6 +578,13 @@ export const CheckoutPage: React.FC = () => {
             {/* Action buttons */}
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
+                to="/account?tab=downloads"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-2.5 rounded text-xs shadow transition flex items-center gap-1.5"
+              >
+                <Download size={14} />
+                <span>My Digital Downloads</span>
+              </Link>
+              <Link
                 to="/orders"
                 className="bg-amber-400 hover:bg-amber-500 text-gray-950 font-bold px-5 py-2.5 rounded text-xs shadow transition"
               >
@@ -671,7 +697,18 @@ export const CheckoutPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Step 2: Shipping Address */}
+            {/* Step 2: Shipping Address OR Digital-Only Instant Unlock Notice */}
+            {isDigitalOnly ? (
+              <div className="bg-indigo-50 border border-indigo-200 p-5 rounded-lg shadow-sm space-y-2">
+                <div className="flex items-center space-x-2 font-bold text-sm text-indigo-950">
+                  <span className="w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs">2</span>
+                  <span>Digital Delivery — No Physical Address Required</span>
+                </div>
+                <p className="text-xs text-indigo-800 leading-relaxed">
+                  Your cart contains only digital project reports, presentations, source code, or circuit diagrams. Physical shipping is skipped (<strong>₹0 shipping fee</strong>) and signed download links unlock inside <strong>Account → Digital Downloads</strong> right after payment confirmation.
+                </p>
+              </div>
+            ) : (
             <div className="bg-white p-5 rounded-lg shadow-sm border border-gray-200">
               <div className="flex items-center space-x-2 font-bold text-sm text-gray-900 mb-3 border-b border-gray-100 pb-2">
                 <span className="w-5 h-5 rounded-full bg-amber-400 text-gray-950 flex items-center justify-center text-xs">2</span>
@@ -806,6 +843,7 @@ export const CheckoutPage: React.FC = () => {
                 )}
               </div>
             </div>
+            )}
 
             {/* Step 3: Payment Method */}
             <div className="bg-white p-5 rounded-lg shadow-sm border border-gray-200">
@@ -1154,7 +1192,7 @@ export const CheckoutPage: React.FC = () => {
           {/* Right Column: Order Review Box (4 cols) */}
           <div className="lg:col-span-4 bg-white p-5 rounded-lg shadow-sm border border-gray-200 space-y-4">
             <h3 className="font-bold text-sm text-gray-900 border-b border-gray-100 pb-2">
-              Order Items ({items.length + customItems.length})
+              Order Items ({items.length + customItems.length + variantItems.length})
             </h3>
 
             {/* Compact items list */}
@@ -1187,20 +1225,46 @@ export const CheckoutPage: React.FC = () => {
                   </span>
                 </div>
               ))}
+
+              {variantItems.map((v) => (
+                <div key={`v-${v.variant_id}`} className="flex justify-between items-start text-xs bg-indigo-50/70 p-2 rounded border border-indigo-200/70">
+                  <div className="min-w-0 pr-2">
+                    <div className="font-semibold text-gray-900 truncate">
+                      {v.project_title}
+                    </div>
+                    <div className="text-[10px] text-indigo-800 font-medium">
+                      {v.label} ({v.fulfillment_type === 'digital' ? 'Digital' : `Qty ${v.quantity}`})
+                    </div>
+                  </div>
+                  <span className="font-bold text-indigo-950 shrink-0">
+                    ₹{(v.price * v.quantity).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
             </div>
 
             {/* Calculations Breakdown */}
             <div className="space-y-2 pt-3 border-t border-gray-100 text-xs text-gray-700">
-              {items.length > 0 && customItems.length > 0 && (
+              {((items.length > 0 && (customItems.length > 0 || variantItems.length > 0)) || (customItems.length > 0 && variantItems.length > 0)) && (
                 <>
-                  <div className="flex justify-between text-gray-500">
-                    <span>Products Subtotal:</span>
-                    <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className="flex justify-between text-amber-800">
-                    <span>3D Printing Subtotal:</span>
-                    <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
-                  </div>
+                  {productSubtotal > 0 && (
+                    <div className="flex justify-between text-gray-500">
+                      <span>Products Subtotal:</span>
+                      <span>₹{productSubtotal.toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+                  {customPrintSubtotal > 0 && (
+                    <div className="flex justify-between text-amber-800">
+                      <span>3D Printing Subtotal:</span>
+                      <span>₹{customPrintSubtotal.toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+                  {variantSubtotal > 0 && (
+                    <div className="flex justify-between text-indigo-800">
+                      <span>Project Kits & Resources:</span>
+                      <span>₹{variantSubtotal.toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
                 </>
               )}
               <div className="flex justify-between">

@@ -6,6 +6,7 @@ const database_js_1 = require("../database.js");
 const config_js_1 = require("../config.js");
 const auth_js_1 = require("../middleware/auth.js");
 const notifications_js_1 = require("../services/notifications.js");
+const digitalDownloads_js_1 = require("../services/digitalDownloads.js");
 exports.upiRouter = (0, express_1.Router)();
 // Public: Get UPI QR payment configuration for checkout
 exports.upiRouter.get('/config', (req, res) => {
@@ -99,6 +100,8 @@ const handleApprovePayment = async (req, res) => {
         updated_at = datetime('now')
       WHERE id = ?
     `).run(payment.order_id);
+        // 2b. Unlock any paid digital project resource downloads for this order
+        await (0, digitalDownloads_js_1.unlockDigitalDownloadsForOrder)(Number(payment.order_id)).catch(() => 0);
         // 3. Record in Admin Audit Log
         database_js_1.db.prepare(`
       INSERT INTO admin_audit_logs (admin_email, action, target_type, target_id, details)

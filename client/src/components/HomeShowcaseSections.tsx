@@ -52,12 +52,12 @@ export const OurServicesSection: React.FC = () => {
       iconBg: 'bg-blue-100 text-blue-800',
     },
     {
-      title: 'Embedded Support & College Labs',
-      badge: 'Direct Owner Support',
+      title: 'Custom Project Development',
+      badge: 'On-Demand Quote',
       description:
-        'Bulk engineering department procurement, hardware consultation, and dedicated WhatsApp troubleshooting from our lab team.',
-      cta: 'Contact Our Team',
-      to: '/contact',
+        'Need a bespoke B.Tech/M.Tech prototype, custom sensors, assembled kit & IEEE documentation? Request a tailored engineering quote.',
+      cta: 'Request Project Quote',
+      to: '/custom-project',
       icon: Cpu,
       accent: 'from-purple-500/10 to-indigo-500/5 border-purple-200',
       iconBg: 'bg-purple-100 text-purple-800',

@@ -3,6 +3,7 @@ import { db } from '../database.js';
 import { config } from '../config.js';
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from '../middleware/auth.js';
 import { sendOrderStatusUpdate, dispatchOrderNotifications } from '../services/notifications.js';
+import { unlockDigitalDownloadsForOrder } from '../services/digitalDownloads.js';
 
 export const upiRouter = Router();
 
@@ -112,6 +113,9 @@ const handleApprovePayment = async (req: AuthenticatedRequest, res: Response) =>
         updated_at = datetime('now')
       WHERE id = ?
     `).run(payment.order_id);
+
+    // 2b. Unlock any paid digital project resource downloads for this order
+    await unlockDigitalDownloadsForOrder(Number(payment.order_id)).catch(() => 0);
 
     // 3. Record in Admin Audit Log
     db.prepare(`

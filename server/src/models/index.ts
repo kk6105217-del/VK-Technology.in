@@ -17,3 +17,6 @@ export { AuditLog, IAuditLog } from './AuditLog.js';
 export { WebsiteSetting, IWebsiteSetting } from './WebsiteSetting.js';
 export { Banner, IBanner } from './Banner.js';
 export { AppItem, IAppItem } from './AppItem.js';
+export { ProjectVariant, IProjectVariant, IProjectResourceItem, ProjectVariantType } from './ProjectVariant.js';
+export { DigitalDownload, IDigitalDownload } from './DigitalDownload.js';
+export { ProjectEnquiry, IProjectEnquiry, ProjectEnquiryStatus } from './ProjectEnquiry.js';

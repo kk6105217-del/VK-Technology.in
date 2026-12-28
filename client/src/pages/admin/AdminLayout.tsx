@@ -28,7 +28,8 @@ import {
   Database,
   Shield,
   Activity,
-  Bell
+  Bell,
+  Download
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
@@ -156,6 +157,8 @@ export const AdminLayout: React.FC = () => {
       group: 'WEBSITE MANAGEMENT',
       items: [
         { name: 'DIY Projects & Guides', path: '/admin/projects', icon: Wrench },
+        { name: 'Custom Enquiries', path: '/admin/enquiries', icon: MessageSquare },
+        { name: 'Digital Downloads', path: '/admin/downloads', icon: Download },
         { name: 'Companion Apps', path: '/admin/apps', icon: Smartphone },
       ]
     },

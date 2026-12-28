@@ -128,6 +128,119 @@ export interface CustomPrintCartItem {
   printing_subtotal: number;
 }
 
+export type ProjectVariantType =
+  | 'complete_kit'
+  | 'assembled_project'
+  | 'report_ppt'
+  | 'source_code'
+  | 'circuit_diagram';
+
+export interface ProjectVariantResource {
+  resource_key: string;
+  title: string;
+  format: string;
+  description: string;
+  file_name: string;
+  preview_excerpt?: string;
+  requires_purchase?: boolean;
+}
+
+export interface ProjectVariant {
+  variant_id: string;
+  project_slug: string;
+  project_title: string;
+  variant_type: ProjectVariantType;
+  label: string;
+  description: string;
+  fulfillment_type: 'physical' | 'digital';
+  sku: string;
+  price: number;
+  price_paise: number;
+  compare_at_price?: number | null;
+  stock_quantity: number;
+  linked_product_id?: number | null;
+  image_url?: string;
+  resources: ProjectVariantResource[];
+  is_active: boolean;
+}
+
+export interface ProjectVariantCartItem {
+  variant_id: string;
+  project_slug: string;
+  project_title: string;
+  variant_type: ProjectVariantType;
+  label: string;
+  sku: string;
+  fulfillment_type: 'physical' | 'digital';
+  price: number;
+  quantity: number;
+  stock_quantity: number;
+  image_url: string;
+  total: number;
+}
+
+export interface DigitalDownloadItem {
+  download_id: string;
+  order_id: number;
+  order_number: string;
+  customer_email?: string;
+  project_slug: string;
+  project_title: string;
+  variant_id: string;
+  variant_type: ProjectVariantType;
+  resource_key: string;
+  resource_title: string;
+  file_name: string;
+  max_downloads: number;
+  download_count: number;
+  status: 'active' | 'revoked';
+  last_downloaded_at?: string | null;
+  created_at: string;
+}
+
+export type ProjectEnquiryStatus =
+  | 'Submitted'
+  | 'Under Review'
+  | 'Quotation Sent'
+  | 'Accepted'
+  | 'Advance Paid'
+  | 'In Development'
+  | 'Testing'
+  | 'Ready for Dispatch'
+  | 'Completed'
+  | 'Rejected';
+
+export interface ProjectEnquiry {
+  id?: number;
+  enquiry_number: string;
+  user_id?: number | null;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
+  college_or_company?: string | null;
+  project_title: string;
+  category: string;
+  controller_preference?: string | null;
+  deliverable_type: string;
+  budget_range: string;
+  target_deadline?: string | null;
+  requirements: string;
+  attachment_name?: string | null;
+  has_attachment?: boolean;
+  status: ProjectEnquiryStatus;
+  quoted_amount?: number | null;
+  advance_amount?: number | null;
+  estimated_days?: string | null;
+  quotation_notes?: string | null;
+  quotation_sent_at?: string | null;
+  customer_response_at?: string | null;
+  payment_status: 'Not Quoted' | 'Unpaid' | 'Advance Paid' | 'Paid';
+  utr_number?: string | null;
+  admin_notes?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
 export type CustomPrintOrderStatus =
   | 'Pending'
   | 'Under Review'
@@ -368,6 +481,7 @@ export interface Project {
   components?: ProjectComponent[];
   component_count?: number;
   kit_product?: ProjectKitProduct | null;
+  variants?: ProjectVariant[];
   created_at?: string;
   updated_at?: string;
 }
